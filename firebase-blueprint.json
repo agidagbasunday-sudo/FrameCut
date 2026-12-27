@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "VideoProject": {
+      "title": "VideoProject",
+      "description": "Cloud-backed video editing project with filter grading, timeline trims, 4K upscale metadata, and AI transcript.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Project title." },
+        "sourceUri": { "type": "string", "description": "Optional device Photo Picker URI string." },
+        "thumbnailKey": { "type": "string", "enum": ["neon_city", "alpine_drone", "creator_desk", "live_stage", "custom"] },
+        "durationMs": { "type": "integer", "description": "Total project duration in milliseconds." },
+        "trimStartMs": { "type": "integer", "description": "Timeline trim start in milliseconds." },
+        "trimEndMs": { "type": "integer", "description": "Timeline trim end in milliseconds." },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16", "1:1"] },
+        "filterId": { "type": "string", "description": "Color grading filter preset identifier." },
+        "transitionId": { "type": "string", "description": "Transition effect preset identifier." },
+        "brightness": { "type": "number", "description": "Brightness adjustment (-1.0 to 1.0)." },
+        "contrast": { "type": "number", "description": "Contrast multiplier (0.5 to 2.0)." },
+        "saturation": { "type": "number", "description": "Saturation multiplier (0.0 to 2.0)." },
+        "playbackSpeed": { "type": "number", "description": "Playback speed multiplier (0.25 to 4.0)." },
+        "resolution": { "type": "string", "enum": ["1080p", "4K"] },
+        "upscaleEnabled": { "type": "boolean", "description": "Whether 4K AI upscaling sharpen pass is enabled." },
+        "fps": { "type": "integer", "description": "Export frame rate (24, 30, or 60)." },
+        "transcriptText": { "type": "string", "description": "Optional automatic AI transcript text." },
+        "hashtags": { "type": "array", "description": "Up to 15 platform hashtags." },
+        "status": { "type": "string", "enum": ["DRAFT", "SYNCED", "EXPORTED", "PUBLISHED"] },
+        "reactionProject": { "type": "boolean", "description": "Whether created from Instant React Camera." },
+        "clipCount": { "type": "integer", "description": "Number of split timeline clips." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "thumbnailKey",
+        "durationMs",
+        "trimStartMs",
+        "trimEndMs",
+        "aspectRatio",
+        "filterId",
+        "transitionId",
+        "brightness",
+        "contrast",
+        "saturation",
+        "playbackSpeed",
+        "resolution",
+        "upscaleEnabled",
+        "fps",
+        "hashtags",
+        "status",
+        "reactionProject",
+        "clipCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnalyticsRecord": {
+      "title": "AnalyticsRecord",
+      "description": "Published video or live stream performance and engagement metrics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "projectId": { "type": "string", "description": "Optional source VideoProject ID." },
+        "title": { "type": "string", "description": "Published content title." },
+        "platform": { "type": "string", "enum": ["YOUTUBE", "TIKTOK", "INSTAGRAM", "LIVE"] },
+        "views": { "type": "integer", "description": "Total view count." },
+        "likes": { "type": "integer", "description": "Total like count." },
+        "comments": { "type": "integer", "description": "Total comment count." },
+        "shares": { "type": "integer", "description": "Total share count." },
+        "avgWatchPercent": { "type": "number", "description": "Average watch completion percentage (0 to 100)." },
+        "resolution": { "type": "string", "enum": ["1080p", "4K"] },
+        "publishedAtLabel": { "type": "string", "description": "Human-readable publish date label." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "platform",
+        "views",
+        "likes",
+        "comments",
+        "shares",
+        "avgWatchPercent",
+        "resolution",
+        "publishedAtLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveChatMessage": {
+      "title": "LiveChatMessage",
+      "description": "Real-time live broadcast chat overlay message synced per creator studio.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "senderName": { "type": "string", "description": "Display handle of message sender." },
+        "platform": { "type": "string", "enum": ["HOST", "YOUTUBE", "TIKTOK", "INSTAGRAM"] },
+        "text": { "type": "string", "description": "Chat message body." },
+        "pinned": { "type": "boolean", "description": "Whether pinned to the live overlay." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "senderName", "platform", "text", "pinned", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "VideoProject" },
+      "description": "Per-user cloud-backed video editing projects."
+    },
+    "/users/{userId}/analytics/{analyticsId}": {
+      "schema": { "$ref": "AnalyticsRecord" },
+      "description": "Per-user published video and live broadcast analytics."
+    },
+    "/users/{userId}/liveMessages/{messageId}": {
+      "schema": { "$ref": "LiveChatMessage" },
+      "description": "Per-user live streaming studio real-time chat overlay messages."
+    }
+  }
+}

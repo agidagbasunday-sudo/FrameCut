@@ -1,0 +1,6 @@
+{
+  "name": "FrameCut",
+  "description": "Pro video editing studio with filters, transitions, timeline trimming, 4K upscaling export, cloud backup, AI transcription, instant react camera, live multi-platform streaming, and creator analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
