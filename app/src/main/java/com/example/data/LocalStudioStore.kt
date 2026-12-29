@@ -174,6 +174,39 @@ class LocalStudioStore(private val context: Context) {
                             status = o.optString("status", ProjectStatus.DRAFT.name),
                             reactionProject = o.optBoolean("reactionProject", false),
                             clipCount = o.optLong("clipCount", 1L),
+                            warmth = o.optDouble("warmth", 0.0),
+                            tint = o.optDouble("tint", 0.0),
+                            vignette = o.optDouble("vignette", 0.0),
+                            sharpen = o.optDouble("sharpen", 0.0),
+                            opacity = o.optDouble("opacity", 1.0),
+                            effectId = o.optString("effectId", "none"),
+                            effectIntensity = o.optDouble("effectIntensity", 0.65),
+                            speedCurveId = o.optString("speedCurveId", "normal"),
+                            isReversed = o.optBoolean("isReversed", false),
+                            freezeFrameCount = o.optLong("freezeFrameCount", 0L),
+                            canvasBgId = o.optString("canvasBgId", "blur"),
+                            zoomScale = o.optDouble("zoomScale", 1.0),
+                            rotationDeg = o.optDouble("rotationDeg", 0.0),
+                            flipHorizontal = o.optBoolean("flipHorizontal", false),
+                            flipVertical = o.optBoolean("flipVertical", false),
+                            showGuides = o.optBoolean("showGuides", false),
+                            audioTrackLabel = o.optString("audioTrackLabel").takeIf { it.isNotBlank() },
+                            audioTrackUri = o.optString("audioTrackUri").takeIf { it.isNotBlank() },
+                            audioVolume = o.optDouble("audioVolume", 1.0),
+                            muteOriginalAudio = o.optBoolean("muteOriginalAudio", false),
+                            audioFadeInSec = o.optDouble("audioFadeInSec", 0.0),
+                            audioFadeOutSec = o.optDouble("audioFadeOutSec", 0.0),
+                            voiceEffectId = o.optString("voiceEffectId", "original"),
+                            beatMarkersEnabled = o.optBoolean("beatMarkersEnabled", false),
+                            overlayUri = o.optString("overlayUri").takeIf { it.isNotBlank() },
+                            overlayOpacity = o.optDouble("overlayOpacity", 1.0),
+                            overlayScale = o.optDouble("overlayScale", 0.42),
+                            overlayX = o.optDouble("overlayX", 0.72),
+                            overlayY = o.optDouble("overlayY", 0.28),
+                            overlayMask = o.optString("overlayMask", "rounded"),
+                            textOverlays = EditorJsonCodec.decodeTextOverlays(o.optJSONArray("textOverlays")),
+                            stickerOverlays = EditorJsonCodec.decodeStickers(o.optJSONArray("stickerOverlays")),
+                            keyframes = EditorJsonCodec.decodeKeyframes(o.optJSONArray("keyframes")),
                         )
                     )
                 }
@@ -210,6 +243,39 @@ class LocalStudioStore(private val context: Context) {
                     put("status", p.status)
                     put("reactionProject", p.reactionProject)
                     put("clipCount", p.clipCount)
+                    put("warmth", p.warmth)
+                    put("tint", p.tint)
+                    put("vignette", p.vignette)
+                    put("sharpen", p.sharpen)
+                    put("opacity", p.opacity)
+                    put("effectId", p.effectId)
+                    put("effectIntensity", p.effectIntensity)
+                    put("speedCurveId", p.speedCurveId)
+                    put("isReversed", p.isReversed)
+                    put("freezeFrameCount", p.freezeFrameCount)
+                    put("canvasBgId", p.canvasBgId)
+                    put("zoomScale", p.zoomScale)
+                    put("rotationDeg", p.rotationDeg)
+                    put("flipHorizontal", p.flipHorizontal)
+                    put("flipVertical", p.flipVertical)
+                    put("showGuides", p.showGuides)
+                    put("audioTrackLabel", p.audioTrackLabel.orEmpty())
+                    put("audioTrackUri", p.audioTrackUri.orEmpty())
+                    put("audioVolume", p.audioVolume)
+                    put("muteOriginalAudio", p.muteOriginalAudio)
+                    put("audioFadeInSec", p.audioFadeInSec)
+                    put("audioFadeOutSec", p.audioFadeOutSec)
+                    put("voiceEffectId", p.voiceEffectId)
+                    put("beatMarkersEnabled", p.beatMarkersEnabled)
+                    put("overlayUri", p.overlayUri.orEmpty())
+                    put("overlayOpacity", p.overlayOpacity)
+                    put("overlayScale", p.overlayScale)
+                    put("overlayX", p.overlayX)
+                    put("overlayY", p.overlayY)
+                    put("overlayMask", p.overlayMask)
+                    put("textOverlays", EditorJsonCodec.encodeTextOverlays(p.textOverlays))
+                    put("stickerOverlays", EditorJsonCodec.encodeStickers(p.stickerOverlays))
+                    put("keyframes", EditorJsonCodec.encodeKeyframes(p.keyframes))
                 })
             }
             projectsFile.writeText(arr.toString())

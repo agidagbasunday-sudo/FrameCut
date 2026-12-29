@@ -165,7 +165,7 @@ private fun LabeledSlider(
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Text(
-                String.format("%.2f", value),
+                String.format(java.util.Locale.US, "%.2f", value),
                 style = MaterialTheme.typography.labelSmall,
                 color = TextPrimary,
             )
@@ -234,9 +234,12 @@ fun TrimToolPanel(
     playheadMs: Long,
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
     onSplit: () -> Unit,
+    onDuplicate: () -> Unit = {},
+    onDeleteClip: () -> Unit = {},
+    onFreezeFrame: () -> Unit = {},
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("TIMELINE TRIM & SPEED", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
+        Text("TIMELINE EDIT & CLIPS", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
 
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -262,30 +265,65 @@ fun TrimToolPanel(
             }
         }
 
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = onDuplicate,
+                label = { Text("Duplicate") },
+            )
+            FilterChip(
+                selected = false,
+                onClick = onDeleteClip,
+                label = { Text("Delete Clip") },
+            )
+            FilterChip(
+                selected = project.freezeFrameCount > 0L,
+                onClick = onFreezeFrame,
+                label = { Text("Freeze (${project.freezeFrameCount})") },
+            )
+            FilterChip(
+                selected = project.isReversed,
+                onClick = { onUpdate { it.copy(isReversed = !it.isReversed) } },
+                label = { Text(if (project.isReversed) "Reversed" else "Reverse") },
+            )
+        }
+
+        val maxStartSec = ((project.trimEndMs - 500L).coerceAtLeast(1000L) / 1000f)
+        val minEndSec = ((project.trimStartMs + 500L).coerceAtMost(project.durationMs.coerceAtLeast(1000L)) / 1000f)
+        val maxEndSec = (project.durationMs / 1000f).coerceAtLeast(minEndSec + 0.5f)
         LabeledSlider(
             label = "Trim Start (sec)",
-            value = (project.trimStartMs / 1000f),
-            valueRange = 0f..((project.trimEndMs - 1000L).coerceAtLeast(1000L) / 1000f),
+            value = (project.trimStartMs / 1000f).coerceIn(0f, maxStartSec),
+            valueRange = 0f..maxStartSec,
             onValueChange = { sec ->
                 onUpdate { p ->
-                    p.copy(trimStartMs = (sec * 1000f).toLong().coerceIn(0L, p.trimEndMs - 500L))
+                    val upper = (p.trimEndMs - 500L).coerceAtLeast(0L)
+                    p.copy(trimStartMs = (sec * 1000f).toLong().coerceIn(0L, upper))
                 }
             },
         )
         LabeledSlider(
             label = "Trim End (sec)",
-            value = (project.trimEndMs / 1000f),
-            valueRange = ((project.trimStartMs + 1000L).coerceAtMost(project.durationMs) / 1000f)..(project.durationMs / 1000f).coerceAtLeast(1f),
+            value = (project.trimEndMs / 1000f).coerceIn(minEndSec, maxEndSec),
+            valueRange = minEndSec..maxEndSec,
             onValueChange = { sec ->
                 onUpdate { p ->
-                    p.copy(trimEndMs = (sec * 1000f).toLong().coerceIn(p.trimStartMs + 500L, p.durationMs))
+                    val safeDur = p.durationMs.coerceAtLeast(500L)
+                    val lower = (p.trimStartMs + 500L).coerceAtMost(safeDur)
+                    p.copy(trimEndMs = (sec * 1000f).toLong().coerceIn(lower, safeDur))
                 }
             },
         )
 
         Text("Playback Speed", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0.5, 1.0, 1.5, 2.0).forEach { spd ->
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            listOf(0.5, 1.0, 1.5, 2.0, 4.0).forEach { spd ->
                 FilterChip(
                     selected = project.playbackSpeed == spd,
                     onClick = { onUpdate { it.copy(playbackSpeed = spd) } },
@@ -645,6 +683,12 @@ fun PublishDialog(
                             color = LuminousTeal,
                         )
                     }
+                } else if (captionState is AiTaskState.Error) {
+                    Text(
+                        text = captionState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
                 OutlinedTextField(
                     value = title,

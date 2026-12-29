@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -396,7 +397,7 @@ fun LiveScreen(
                                 modifier = Modifier.align(Alignment.BottomStart),
                             ) {
                                 Text(
-                                    text = "Real-time multi-platform chat synced via Cloud. Send a message below to pin on stream.",
+                                    text = "Live multi-platform chat overlay. Send a message below or tap any bubble to pin.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                     modifier = Modifier.padding(12.dp),
@@ -445,7 +446,8 @@ fun LiveScreen(
                     IconButton(
                         onClick = {
                             if (draftChat.isNotBlank()) {
-                                onSendMessage(userDisplayName.substringBefore(' '), "HOST", draftChat)
+                                val sender = userDisplayName.substringBefore(' ').ifBlank { "Host" }
+                                onSendMessage(sender, "HOST", draftChat)
                                 draftChat = ""
                             }
                         },
@@ -545,6 +547,7 @@ private fun BroadcastTargetChip(
         color = if (enabled) color.copy(alpha = 0.22f) else StudioVoid.copy(alpha = 0.65f),
         shape = RoundedCornerShape(10.dp),
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .border(
                 1.dp,
                 if (enabled) color else StudioSurfaceBorder,

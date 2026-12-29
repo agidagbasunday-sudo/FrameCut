@@ -266,7 +266,7 @@ class AiStudioRepository {
         onChunk: (String) -> Unit,
     ): String {
         val summary = records.take(12).joinToString("\n") { r ->
-            "- ${r.title} (${r.platform}, ${r.resolution}): ${r.views} views, ${r.likes} likes, ${r.comments} comments, ${r.shares} shares, ${String.format("%.1f", r.avgWatchPercent)}% watch completion"
+            "- ${r.title} (${r.platform}, ${r.resolution}): ${r.views} views, ${r.likes} likes, ${r.comments} comments, ${r.shares} shares, ${String.format(java.util.Locale.US, "%.1f", r.avgWatchPercent)}% watch completion"
         }
         val prompt = buildString {
             appendLine("You are a concise creator growth strategist inside a mobile video studio app.")
@@ -293,7 +293,7 @@ class AiStudioRepository {
             val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
             val m = totalSeconds / 60L
             val s = totalSeconds % 60L
-            return String.format("%02d:%02d", m, s)
+            return String.format(java.util.Locale.US, "%02d:%02d", m, s)
         }
     }
 }

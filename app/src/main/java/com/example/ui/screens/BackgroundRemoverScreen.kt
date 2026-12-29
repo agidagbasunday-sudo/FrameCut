@@ -128,7 +128,7 @@ fun BackgroundRemoverScreen(
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Initial frame load from project or bundled starter portrait/desk scene
-    LaunchedEffect(sourceProject?.id) {
+    LaunchedEffect(sourceProject?.id, sourceProject?.sourceUri) {
         isProcessing = true
         val initial = if (sourceProject != null) {
             MediaUtils.loadFrameOrPoster(context, sourceProject, timeMs = sourceProject.trimStartMs, maxDimension = 960)
@@ -776,6 +776,7 @@ private fun sampleBitmapPixelFit(bitmap: Bitmap, tapOffset: Offset, containerSiz
     val ch = containerSize.height.toFloat()
     val bw = bitmap.width.toFloat()
     val bh = bitmap.height.toFloat()
+    if (cw <= 0f || ch <= 0f || bw <= 0f || bh <= 0f) return null
     val scale = minOf(cw / bw, ch / bh)
     val drawnW = bw * scale
     val drawnH = bh * scale

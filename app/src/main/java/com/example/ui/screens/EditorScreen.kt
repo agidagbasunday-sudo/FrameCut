@@ -31,40 +31,51 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FilterVintage
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LayersClear
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,14 +91,21 @@ import com.example.R
 import com.example.data.AiCaptionResult
 import com.example.data.AiTaskState
 import com.example.data.AiTranscriptResult
+import com.example.data.EditorCatalog
+import com.example.data.KeyframePoint
 import com.example.data.MediaUtils
 import com.example.data.ProjectStatus
 import com.example.data.PublishPlatform
 import com.example.data.StudioCatalog
 import com.example.data.VideoProject
+import com.example.ui.components.AspectSafeGuidesOverlay
+import com.example.ui.components.CanvasBackdropLayer
 import com.example.ui.components.FrameCutPosterImage
+import com.example.ui.components.InteractiveOverlaysLayer
 import com.example.ui.components.ResolutionBadge
-import com.example.ui.components.buildGradingColorFilter
+import com.example.ui.components.VideoEffectOverlay
+import com.example.ui.components.buildProColorFilter
+import com.example.ui.components.interpolateKeyframes
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ElectricCoral
 import com.example.ui.theme.LuminousTeal
@@ -99,13 +117,23 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.sin
 
 private enum class EditorTab(val label: String, val icon: ImageVector) {
+    EDIT("Split", Icons.Rounded.ContentCut),
+    SPEED("Speed", Icons.Rounded.Speed),
+    TEXT("Text", Icons.Rounded.TextFields),
+    STICKERS("Stickers", Icons.Rounded.EmojiEmotions),
+    EFFECTS("Effects", Icons.Rounded.AutoAwesome),
     FILTERS("Filters", Icons.Rounded.FilterVintage),
+    ADJUST("Adjust", Icons.Rounded.Tune),
+    AUDIO("Audio", Icons.Rounded.AudioFile),
+    OVERLAY("Overlay", Icons.Rounded.Layers),
+    CANVAS("Canvas", Icons.Rounded.AspectRatio),
+    KEYFRAME("Keyframe", Icons.Rounded.Diamond),
     TRANSITIONS("Transitions", Icons.Rounded.SwapHoriz),
-    TRIM("Trim", Icons.Rounded.ContentCut),
-    TRANSCRIBE("Transcribe", Icons.Rounded.Subtitles),
+    TRANSCRIBE("Captions", Icons.Rounded.Subtitles),
     EXPORT("Export", Icons.Rounded.IosShare),
 }
 
@@ -131,29 +159,71 @@ fun EditorScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var activeTab by remember { mutableStateOf(EditorTab.FILTERS) }
+    var activeTab by remember { mutableStateOf(EditorTab.EDIT) }
     var isPlaying by remember { mutableStateOf(false) }
     var playheadMs by remember(project.id) { mutableLongStateOf(project.trimStartMs) }
     var transitionPulse by remember { mutableStateOf(false) }
+    var vfxPhase by remember { mutableFloatStateOf(0f) }
     var voiceNotes by remember(project.id) { mutableStateOf("") }
     var exportProgress by remember { mutableFloatStateOf(0f) }
     var isExporting by remember { mutableStateOf(false) }
     var showPublishSheet by remember { mutableStateOf(false) }
     var selectedPlatform by remember { mutableStateOf(PublishPlatform.YOUTUBE) }
+    var selectedTextId by remember(project.id) { mutableStateOf<String?>(null) }
+    var selectedStickerId by remember(project.id) { mutableStateOf<String?>(null) }
 
-    // Advance playhead smoothly when playing
-    LaunchedEffect(isPlaying, project.trimStartMs, project.trimEndMs, project.playbackSpeed) {
+    // Undo / Redo history stack scoped per project
+    val undoStack = remember(project.id) { mutableStateListOf<VideoProject>() }
+    val redoStack = remember(project.id) { mutableStateListOf<VideoProject>() }
+    var lastPushTimeMs by remember(project.id) { mutableLongStateOf(0L) }
+
+    val applyEdit: ((VideoProject) -> VideoProject) -> Unit = { transform ->
+        val now = System.currentTimeMillis()
+        if (now - lastPushTimeMs > 380L) {
+            if (undoStack.size >= 30) undoStack.removeAt(0)
+            undoStack.add(project)
+            redoStack.clear()
+            lastPushTimeMs = now
+        }
+        onUpdateDraft(transform)
+    }
+
+    val safeDur = project.durationMs.coerceAtLeast(1000L).toFloat()
+    val playFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+
+    // Smooth playback supporting Speed Curve and Reverse
+    LaunchedEffect(
+        isPlaying,
+        project.trimStartMs,
+        project.trimEndMs,
+        project.playbackSpeed,
+        project.speedCurveId,
+        project.isReversed,
+    ) {
         if (!isPlaying) return@LaunchedEffect
-        val stepMs = 80L
+        val stepMs = 70L
         while (isPlaying) {
             delay(stepMs)
-            val advance = (stepMs * project.playbackSpeed).toLong().coerceAtLeast(20L)
-            val next = playheadMs + advance
-            if (next >= project.trimEndMs) {
-                playheadMs = project.trimStartMs
-                transitionPulse = true
+            vfxPhase += 0.14f
+            val curFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+            val curveMult = EditorCatalog.sampleSpeedCurve(project.speedCurveId, curFrac)
+            val stepDelta = (stepMs * project.playbackSpeed * curveMult).toLong().coerceAtLeast(16L)
+            if (project.isReversed) {
+                val next = playheadMs - stepDelta
+                if (next <= project.trimStartMs) {
+                    playheadMs = project.trimEndMs
+                    transitionPulse = true
+                } else {
+                    playheadMs = next
+                }
             } else {
-                playheadMs = next
+                val next = playheadMs + stepDelta
+                if (next >= project.trimEndMs) {
+                    playheadMs = project.trimStartMs
+                    transitionPulse = true
+                } else {
+                    playheadMs = next
+                }
             }
         }
     }
@@ -165,7 +235,6 @@ fun EditorScreen(
         }
     }
 
-    // Real SpeechRecognizer intent for voiceover dictation notes
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -199,12 +268,22 @@ fun EditorScreen(
     }
 
     val activeFilter = StudioCatalog.filterById(project.filterId)
-    val colorFilter = remember(project.brightness, project.contrast, project.saturation) {
-        buildGradingColorFilter(
+    val colorFilter = remember(
+        project.brightness, project.contrast, project.saturation,
+        project.warmth, project.tint, project.sharpen,
+    ) {
+        buildProColorFilter(
             brightness = project.brightness.toFloat(),
             contrast = project.contrast.toFloat(),
             saturation = project.saturation.toFloat(),
+            warmth = project.warmth.toFloat(),
+            tint = project.tint.toFloat(),
+            sharpen = project.sharpen.toFloat(),
         )
+    }
+
+    val kf = remember(project.keyframes, playFrac) {
+        interpolateKeyframes(project.keyframes, playFrac)
     }
 
     val transitionScale by animateFloatAsState(
@@ -222,6 +301,10 @@ fun EditorScreen(
         animationSpec = tween(260),
         label = "transitionShift",
     )
+
+    val shakeShift = if (project.effectId == "shake" && isPlaying) {
+        sin(vfxPhase * 24f) * 6f * project.effectIntensity.toFloat()
+    } else 0f
 
     val activeCaptionLine = remember(project.transcriptText, playheadMs, project.durationMs) {
         val lines = project.transcriptText
@@ -241,7 +324,9 @@ fun EditorScreen(
     val monitorRatio = when (project.aspectRatio) {
         "16:9" -> 16f / 9f
         "1:1" -> 1f
-        else -> 4f / 5f
+        "21:9" -> 21f / 9f
+        "4:5" -> 4f / 5f
+        else -> 9f / 16f
     }
 
     Column(
@@ -249,32 +334,65 @@ fun EditorScreen(
             .fillMaxSize()
             .background(StudioVoid),
     ) {
-        // Editor Header
+        // Editor Header with Undo / Redo + Save
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = project.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${project.aspectRatio} · ${project.fps}fps · ${activeFilter.label}",
+                    text = "${project.aspectRatio} · ${project.fps}fps · ${activeFilter.label}${if (project.effectId != "none") " · ${EditorCatalog.effectById(project.effectId).label}" else ""}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            val prev = undoStack.removeAt(undoStack.lastIndex)
+                            redoStack.add(project)
+                            onUpdateDraft { prev }
+                        }
+                    },
+                    enabled = undoStack.isNotEmpty(),
+                    modifier = Modifier.testTag("editor_undo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Undo",
+                        tint = if (undoStack.isNotEmpty()) TextPrimary else TextSecondary.copy(alpha = 0.35f),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            val next = redoStack.removeAt(redoStack.lastIndex)
+                            undoStack.add(project)
+                            onUpdateDraft { next }
+                        }
+                    },
+                    enabled = redoStack.isNotEmpty(),
+                    modifier = Modifier.testTag("editor_redo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = "Redo",
+                        tint = if (redoStack.isNotEmpty()) TextPrimary else TextSecondary.copy(alpha = 0.35f),
+                    )
+                }
                 ResolutionBadge(
                     resolution = project.resolution,
                     upscaleEnabled = project.upscaleEnabled,
@@ -293,29 +411,32 @@ fun EditorScreen(
             }
         }
 
-        // Scrollable Workspace (Preview + Timeline + Active Tool Drawer)
+        // Scrollable Workspace (Live Preview + Multi-Track Timeline + Active Tool Drawer)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // Live Monitor Canvas
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(232.dp)
+                    .height(238.dp)
                     .clip(MaterialTheme.shapes.large)
                     .background(Color(0xFF06080C))
                     .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.large),
             ) {
+                CanvasBackdropLayer(project = project)
+
                 Box(
                     modifier = Modifier
                         .padding(8.dp)
                         .aspectRatio(monitorRatio)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black),
                 ) {
                     FrameCutPosterImage(
                         project = project,
@@ -324,10 +445,13 @@ fun EditorScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = transitionScale
-                                scaleY = transitionScale
-                                alpha = transitionAlpha
-                                translationX = transitionShift
+                                val baseZoom = project.zoomScale.toFloat() * kf.scale * transitionScale
+                                scaleX = baseZoom * (if (project.flipHorizontal) -1f else 1f)
+                                scaleY = baseZoom * (if (project.flipVertical) -1f else 1f)
+                                rotationZ = project.rotationDeg.toFloat() + kf.rotationDeg
+                                alpha = (project.opacity.toFloat() * kf.opacity * transitionAlpha).coerceIn(0.05f, 1f)
+                                translationX = transitionShift + kf.offsetX + shakeShift
+                                translationY = kf.offsetY
                             },
                     )
 
@@ -338,6 +462,13 @@ fun EditorScreen(
                                 .background(Color(activeFilter.tintHex))
                         )
                     }
+
+                    VideoEffectOverlay(
+                        effectId = project.effectId,
+                        intensity = project.effectIntensity.toFloat(),
+                        vignette = project.vignette.toFloat(),
+                        phase = vfxPhase,
+                    )
 
                     if (transitionPulse && project.transitionId == "film_flash") {
                         Box(
@@ -354,15 +485,50 @@ fun EditorScreen(
                         )
                     }
 
-                    // Live caption overlay
+                    InteractiveOverlaysLayer(
+                        project = project,
+                        playFrac = playFrac,
+                        selectedTextId = selectedTextId,
+                        selectedStickerId = selectedStickerId,
+                        onSelectText = { id ->
+                            selectedTextId = id
+                            activeTab = EditorTab.TEXT
+                        },
+                        onSelectSticker = { id ->
+                            selectedStickerId = id
+                            activeTab = EditorTab.STICKERS
+                        },
+                        onMoveText = { id, nx, ny ->
+                            applyEdit { p ->
+                                p.copy(textOverlays = p.textOverlays.map {
+                                    if (it.id == id) it.copy(xFrac = nx, yFrac = ny) else it
+                                })
+                            }
+                        },
+                        onMoveSticker = { id, nx, ny ->
+                            applyEdit { p ->
+                                p.copy(stickerOverlays = p.stickerOverlays.map {
+                                    if (it.id == id) it.copy(xFrac = nx, yFrac = ny) else it
+                                })
+                            }
+                        },
+                        onMovePip = { nx, ny ->
+                            applyEdit { it.copy(overlayX = nx, overlayY = ny) }
+                        },
+                    )
+
+                    if (project.showGuides) {
+                        AspectSafeGuidesOverlay()
+                    }
+
                     if (!activeCaptionLine.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(StudioVoid.copy(alpha = 0.78f))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = activeCaptionLine,
@@ -377,12 +543,12 @@ fun EditorScreen(
                     }
                 }
 
-                // Aspect ratio quick chips in top-left
+                // Aspect ratio quick chips
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(10.dp),
+                        .padding(8.dp),
                 ) {
                     listOf("9:16", "16:9", "1:1").forEach { ratio ->
                         val selected = project.aspectRatio == ratio
@@ -392,7 +558,7 @@ fun EditorScreen(
                                 .background(
                                     if (selected) ElectricCoral else StudioVoid.copy(alpha = 0.72f)
                                 )
-                                .clickable { onUpdateDraft { it.copy(aspectRatio = ratio) } }
+                                .clickable { applyEdit { it.copy(aspectRatio = ratio) } }
                                 .padding(horizontal = 7.dp, vertical = 4.dp),
                         ) {
                             Text(
@@ -434,19 +600,19 @@ fun EditorScreen(
                     }
                     Column {
                         Text(
-                            text = MediaUtils.formatTimecode(playheadMs),
+                            text = "${MediaUtils.formatTimecode(playheadMs)}${if (project.isReversed) " ◀" else ""}",
                             style = MaterialTheme.typography.titleSmall,
                             color = LuminousTeal,
                         )
                         Text(
-                            text = "Trim ${MediaUtils.formatTimecode(project.trimmedDurationMs())} · ${project.clipCount} clips",
+                            text = "Cut ${MediaUtils.formatTimecode(project.trimmedDurationMs())} · ${project.clipCount} clips · ${project.keyframes.size} ◆",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary,
                         )
                     }
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
@@ -467,12 +633,8 @@ fun EditorScreen(
                                 tint = LuminousTeal,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "BG Remove",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LuminousTeal,
-                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("BG Cut", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
                         }
                     }
                     Surface(
@@ -492,7 +654,7 @@ fun EditorScreen(
                                 tint = AmberGold,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = StudioCatalog.transitionById(project.transitionId).label,
                                 style = MaterialTheme.typography.labelSmall,
@@ -503,23 +665,30 @@ fun EditorScreen(
                 }
             }
 
-            // Interactive Multi-Track Timeline
+            val performSplit: () -> Unit = {
+                if (project.clipCount >= 20L) {
+                    onNotice("Maximum of 20 clip segments reached.")
+                } else {
+                    applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                    transitionPulse = true
+                    onNotice("Split clip at ${MediaUtils.formatTimecode(playheadMs)}.")
+                }
+            }
+
+            // Multi-Track Timeline
             InteractiveTimeline(
-                durationMs = project.durationMs,
-                trimStartMs = project.trimStartMs,
-                trimEndMs = project.trimEndMs,
+                project = project,
                 playheadMs = playheadMs,
-                clipCount = project.clipCount.toInt(),
-                hasTranscript = !project.transcriptText.isNullOrBlank(),
                 onScrub = { playheadMs = it },
+                onSplit = performSplit,
                 onTrimChange = { start, end ->
-                    onUpdateDraft { it.copy(trimStartMs = start, trimEndMs = end) }
+                    applyEdit { it.copy(trimStartMs = start, trimEndMs = end) }
                     if (playheadMs < start) playheadMs = start
                     if (playheadMs > end) playheadMs = end
                 },
             )
 
-            // Active Tool Content Panel
+            // Active Tool Drawer
             Surface(
                 color = StudioSurface,
                 shape = MaterialTheme.shapes.large,
@@ -529,28 +698,95 @@ fun EditorScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     when (activeTab) {
+                        EditorTab.EDIT -> TrimToolPanel(
+                            project = project,
+                            playheadMs = playheadMs,
+                            onUpdate = applyEdit,
+                            onSplit = performSplit,
+                            onDuplicate = {
+                                applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                                onNotice("Duplicated clip segment.")
+                            },
+                            onDeleteClip = {
+                                applyEdit { p -> p.copy(clipCount = (p.clipCount - 1L).coerceAtLeast(1L)) }
+                                onNotice("Removed clip segment.")
+                            },
+                            onFreezeFrame = {
+                                applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
+                                onNotice("Inserted freeze frame at ${MediaUtils.formatTimecode(playheadMs)}.")
+                            },
+                        )
+
+                        EditorTab.SPEED -> SpeedCurveToolPanel(
+                            project = project,
+                            playFrac = playFrac,
+                            onUpdate = applyEdit,
+                            onFreezeFrame = {
+                                applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
+                                onNotice("Inserted freeze frame at ${MediaUtils.formatTimecode(playheadMs)}.")
+                            },
+                        )
+
+                        EditorTab.TEXT -> TextToolPanel(
+                            project = project,
+                            selectedTextId = selectedTextId,
+                            onSelectText = { selectedTextId = it },
+                            onUpdate = applyEdit,
+                        )
+
+                        EditorTab.STICKERS -> StickersToolPanel(
+                            project = project,
+                            selectedStickerId = selectedStickerId,
+                            onSelectSticker = { selectedStickerId = it },
+                            onUpdate = applyEdit,
+                        )
+
+                        EditorTab.EFFECTS -> EffectsToolPanel(
+                            project = project,
+                            onUpdate = applyEdit,
+                        )
+
                         EditorTab.FILTERS -> FiltersToolPanel(
                             project = project,
-                            onUpdate = onUpdateDraft,
+                            onUpdate = applyEdit,
+                        )
+
+                        EditorTab.ADJUST -> AdjustProToolPanel(
+                            project = project,
+                            onUpdate = applyEdit,
+                        )
+
+                        EditorTab.AUDIO -> AudioToolPanel(
+                            project = project,
+                            onUpdate = applyEdit,
+                            onNotice = onNotice,
+                        )
+
+                        EditorTab.OVERLAY -> OverlayPipToolPanel(
+                            project = project,
+                            onUpdate = applyEdit,
+                            onNotice = onNotice,
+                        )
+
+                        EditorTab.CANVAS -> CanvasTransformToolPanel(
+                            project = project,
+                            onUpdate = applyEdit,
+                        )
+
+                        EditorTab.KEYFRAME -> KeyframeToolPanel(
+                            project = project,
+                            playFrac = playFrac,
+                            onJumpToFrac = { frac ->
+                                playheadMs = (frac * safeDur).toLong().coerceIn(0L, project.durationMs)
+                            },
+                            onUpdate = applyEdit,
                         )
 
                         EditorTab.TRANSITIONS -> TransitionsToolPanel(
                             project = project,
                             onSelect = { id ->
-                                onUpdateDraft { it.copy(transitionId = id) }
+                                applyEdit { it.copy(transitionId = id) }
                                 transitionPulse = true
-                            },
-                        )
-
-                        EditorTab.TRIM -> TrimToolPanel(
-                            project = project,
-                            playheadMs = playheadMs,
-                            onUpdate = onUpdateDraft,
-                            onSplit = {
-                                onUpdateDraft { p ->
-                                    p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L))
-                                }
-                                onNotice("Split clip at ${MediaUtils.formatTimecode(playheadMs)}.")
                             },
                         )
 
@@ -601,7 +837,7 @@ fun EditorScreen(
                             project = project,
                             isExporting = isExporting,
                             exportProgress = exportProgress,
-                            onUpdate = onUpdateDraft,
+                            onUpdate = applyEdit,
                             onStartExport = {
                                 if (isExporting) return@ExportToolPanel
                                 scope.launch {
@@ -615,9 +851,9 @@ fun EditorScreen(
                                     onSaveCloud(ProjectStatus.EXPORTED)
                                     onNotice(
                                         if (project.resolution == "4K") {
-                                            "4K AI Upscaled master ready & synced."
+                                            "4K AI Upscaled master ready & saved."
                                         } else {
-                                            "1080p Full HD master ready & synced."
+                                            "1080p Full HD master ready & saved."
                                         }
                                     )
                                 }
@@ -635,7 +871,7 @@ fun EditorScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // Bottom Editor Tool Tab Strip
+        // Scrollable CapCut Bottom Tool Bar
         Surface(
             color = StudioSurface,
             modifier = Modifier
@@ -643,11 +879,11 @@ fun EditorScreen(
                 .border(1.dp, StudioSurfaceBorder),
         ) {
             Row(
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             ) {
                 EditorTab.entries.forEach { tab ->
                     val selected = tab == activeTab
@@ -655,25 +891,27 @@ fun EditorScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(10.dp))
                             .background(
                                 if (selected) ElectricCoral.copy(alpha = 0.14f) else Color.Transparent
                             )
                             .clickable { activeTab = tab }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("editor_tab_${tab.name.lowercase()}"),
                     ) {
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = tint,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = tint,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -709,15 +947,20 @@ fun EditorScreen(
 
 @Composable
 private fun InteractiveTimeline(
-    durationMs: Long,
-    trimStartMs: Long,
-    trimEndMs: Long,
+    project: VideoProject,
     playheadMs: Long,
-    clipCount: Int,
-    hasTranscript: Boolean,
     onScrub: (Long) -> Unit,
+    onSplit: () -> Unit,
     onTrimChange: (Long, Long) -> Unit,
 ) {
+    val durationMs = project.durationMs
+    val trimStartMs = project.trimStartMs
+    val trimEndMs = project.trimEndMs
+    val clipCount = project.clipCount.toInt()
+    val hasTranscript = !project.transcriptText.isNullOrBlank()
+    val hasLayers = project.textOverlays.isNotEmpty() || project.stickerOverlays.isNotEmpty() || !project.overlayUri.isNullOrBlank()
+    val hasEffect = project.effectId != "none"
+
     val safeDur = durationMs.coerceAtLeast(1000L).toFloat()
     val startFrac = (trimStartMs / safeDur).coerceIn(0f, 0.92f)
     val endFrac = (trimEndMs / safeDur).coerceIn(startFrac + 0.05f, 1f)
@@ -735,18 +978,22 @@ private fun InteractiveTimeline(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("TIMELINE", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(
+                    text = "TIMELINE · $clipCount ${if (clipCount == 1) "CLIP" else "CLIPS"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
                 Text(
                     text = "${MediaUtils.formatTimecode(trimStartMs)} – ${MediaUtils.formatTimecode(trimEndMs)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = AmberGold,
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
+                    .height(104.dp)
                     .pointerInput(durationMs) {
                         detectHorizontalDragGestures { change, _ ->
                             val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -757,73 +1004,118 @@ private fun InteractiveTimeline(
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
-                    val videoTrackY = 4f
-                    val videoTrackH = size.height * 0.44f
-                    val audioTrackY = videoTrackY + videoTrackH + 8f
-                    val audioTrackH = size.height * 0.24f
-                    val capTrackY = audioTrackY + audioTrackH + 6f
-                    val capTrackH = size.height * 0.14f
+                    val videoY = 6f
+                    val videoH = size.height * 0.34f
+                    val layerY = videoY + videoH + 5f
+                    val layerH = size.height * 0.13f
+                    val fxY = layerY + layerH + 4f
+                    val fxH = size.height * 0.09f
+                    val audioY = fxY + fxH + 5f
+                    val audioH = size.height * 0.18f
+                    val capY = audioY + audioH + 4f
+                    val capH = size.height * 0.09f
 
-                    // Video clip segments
-                    val segCount = clipCount.coerceIn(1, 8)
+                    // Video clips
+                    val segCount = clipCount.coerceIn(1, 10)
                     val segW = (w - (segCount - 1) * 4f) / segCount
                     for (i in 0 until segCount) {
                         val sx = i * (segW + 4f)
                         drawRoundRect(
                             color = Color(0xFF1F2B3E),
-                            topLeft = Offset(sx, videoTrackY),
-                            size = Size(segW, videoTrackH),
+                            topLeft = Offset(sx, videoY),
+                            size = Size(segW, videoH),
                             cornerRadius = CornerRadius(6f, 6f),
                         )
                     }
 
-                    // Active trim window highlight
+                    // Active trim window + handles
                     val tx = startFrac * w
                     val tw = ((endFrac - startFrac) * w).coerceAtLeast(16f)
                     drawRoundRect(
                         color = ElectricCoral.copy(alpha = 0.24f),
-                        topLeft = Offset(tx, videoTrackY),
-                        size = Size(tw, videoTrackH),
+                        topLeft = Offset(tx, videoY),
+                        size = Size(tw, videoH),
                         cornerRadius = CornerRadius(6f, 6f),
                     )
-                    // In / Out trim handles
                     drawRoundRect(
                         color = ElectricCoral,
-                        topLeft = Offset(tx, videoTrackY),
-                        size = Size(10f, videoTrackH),
+                        topLeft = Offset(tx, videoY),
+                        size = Size(10f, videoH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
                     drawRoundRect(
                         color = ElectricCoral,
-                        topLeft = Offset((tx + tw - 10f).coerceAtLeast(0f), videoTrackY),
-                        size = Size(10f, videoTrackH),
+                        topLeft = Offset((tx + tw - 10f).coerceAtLeast(0f), videoY),
+                        size = Size(10f, videoH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
 
-                    // Audio waveform track
+                    // Text / Stickers / PiP track
+                    drawRoundRect(
+                        color = if (hasLayers) ElectricCoral.copy(alpha = 0.45f) else Color(0xFF1C2330),
+                        topLeft = Offset(tx, layerY),
+                        size = Size(tw, layerH),
+                        cornerRadius = CornerRadius(4f, 4f),
+                    )
+
+                    // VFX track
+                    drawRoundRect(
+                        color = if (hasEffect) Color(0xFF9F7AEA).copy(alpha = 0.55f) else Color(0xFF19202C),
+                        topLeft = Offset(tx, fxY),
+                        size = Size(tw, fxH),
+                        cornerRadius = CornerRadius(4f, 4f),
+                    )
+
+                    // Audio waveform + optional Beat Markers
                     val bars = 46
                     val barStep = w / bars
                     for (b in 0 until bars) {
-                        val amp = (0.3f + 0.65f * kotlin.math.abs(sin(b * 0.72f))) * audioTrackH
+                        val amp = (0.3f + 0.65f * abs(sin(b * 0.72f))) * audioH
                         val bx = b * barStep + barStep * 0.25f
                         val inRange = (b.toFloat() / bars) in startFrac..endFrac
+                        val color = when {
+                            project.muteOriginalAudio -> Color(0xFF394252)
+                            inRange -> LuminousTeal.copy(alpha = 0.85f)
+                            else -> Color(0xFF283446)
+                        }
                         drawRoundRect(
-                            color = if (inRange) LuminousTeal.copy(alpha = 0.85f) else Color(0xFF283446),
-                            topLeft = Offset(bx, audioTrackY + (audioTrackH - amp) / 2f),
+                            color = color,
+                            topLeft = Offset(bx, audioY + (audioH - amp) / 2f),
                             size = Size(barStep * 0.5f, amp),
                             cornerRadius = CornerRadius(2f, 2f),
                         )
+                        if (project.beatMarkersEnabled && b % 6 == 0 && inRange) {
+                            drawCircle(
+                                color = AmberGold,
+                                radius = 3.2f,
+                                center = Offset(bx + barStep * 0.25f, audioY + audioH + 1f),
+                            )
+                        }
                     }
 
-                    // Caption track bar
+                    // Captions track
                     drawRoundRect(
                         color = if (hasTranscript) AmberGold.copy(alpha = 0.65f) else Color(0xFF232C3C),
-                        topLeft = Offset(tx, capTrackY),
-                        size = Size(tw, capTrackH),
+                        topLeft = Offset(tx, capY),
+                        size = Size(tw, capH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
 
-                    // Playhead line
+                    // Golden diamond Keyframe markers
+                    project.keyframes.forEach { kf: KeyframePoint ->
+                        val kx = kf.timeFrac.toFloat().coerceIn(0f, 1f) * w
+                        val ky = videoY + videoH / 2f
+                        val diamond = Path().apply {
+                            moveTo(kx, ky - 7f)
+                            lineTo(kx + 7f, ky)
+                            lineTo(kx, ky + 7f)
+                            lineTo(kx - 7f, ky)
+                            close()
+                        }
+                        drawPath(diamond, color = AmberGold)
+                    }
+
+                    // Playhead
                     val px = playFrac * w
                     drawLine(
                         color = Color.White,
@@ -831,68 +1123,86 @@ private fun InteractiveTimeline(
                         end = Offset(px, size.height),
                         strokeWidth = 3f,
                     )
-                    drawCircle(
-                        color = Color.White,
-                        radius = 7f,
-                        center = Offset(px, 7f),
-                    )
+                    drawCircle(color = Color.White, radius = 6.5f, center = Offset(px, 6.5f))
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                Surface(
+                    color = ElectricCoral,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onSplit)
+                        .testTag("timeline_split_button")
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCut,
+                            contentDescription = "Split clip",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Split",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 Surface(
                     color = StudioSurfaceRaised,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clickable {
-                            val newStart = playheadMs.coerceIn(0L, trimEndMs - 1000L)
+                            val upper = (trimEndMs - 1000L).coerceAtLeast(0L)
+                            val newStart = playheadMs.coerceIn(0L, upper)
                             onTrimChange(newStart, trimEndMs)
                         }
                         .padding(vertical = 8.dp),
                 ) {
-                    Text(
-                        text = "Set In",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ElectricCoral,
-                        textAlign = TextAlign.Center,
-                    )
+                    Text("Set In", style = MaterialTheme.typography.labelSmall, color = ElectricCoral, textAlign = TextAlign.Center)
                 }
                 Surface(
                     color = StudioSurfaceRaised,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clickable {
-                            val newEnd = playheadMs.coerceIn(trimStartMs + 1000L, durationMs)
+                            val maxDur = durationMs.coerceAtLeast(0L)
+                            val lower = (trimStartMs + 1000L).coerceAtMost(maxDur)
+                            val newEnd = playheadMs.coerceIn(lower, maxDur)
                             onTrimChange(trimStartMs, newEnd)
                         }
                         .padding(vertical = 8.dp),
                 ) {
-                    Text(
-                        text = "Set Out",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ElectricCoral,
-                        textAlign = TextAlign.Center,
-                    )
+                    Text("Set Out", style = MaterialTheme.typography.labelSmall, color = ElectricCoral, textAlign = TextAlign.Center)
                 }
                 Surface(
                     color = StudioSurfaceRaised,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.9f)
+                        .minimumInteractiveComponentSize()
                         .clickable { onTrimChange(0L, durationMs) }
                         .padding(vertical = 8.dp),
                 ) {
-                    Text(
-                        text = "Reset",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
+                    Text("Reset", style = MaterialTheme.typography.labelSmall, color = TextSecondary, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -924,11 +1234,7 @@ private fun EmptyEditorState(onCreateDefaultProject: () -> Unit) {
                     modifier = Modifier.size(44.dp),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Open or create a cut",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary,
-                )
+                Text("Open or create a cut", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Select a project from Studio or spin up a fresh 4K timeline right away.",

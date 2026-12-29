@@ -162,7 +162,7 @@ fun AnalyticsScreen(
                         )
                         KpiMetricCard(
                             label = "ENGAGEMENT",
-                            value = String.format("%.1f%%", avgEngagement),
+                            value = String.format(java.util.Locale.US, "%.1f%%", avgEngagement),
                             accent = LuminousTeal,
                             modifier = Modifier.weight(1f),
                         )
@@ -173,7 +173,7 @@ fun AnalyticsScreen(
                     ) {
                         KpiMetricCard(
                             label = "AVG WATCH",
-                            value = String.format("%.1f%%", avgWatch),
+                            value = String.format(java.util.Locale.US, "%.1f%%", avgWatch),
                             accent = AmberGold,
                             modifier = Modifier.weight(1f),
                         )
@@ -557,12 +557,12 @@ private fun AnalyticsRowCard(
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "${MediaUtils.formatCompactCount(record.views)} views · ${MediaUtils.formatCompactCount(record.likes)} likes · ${String.format("%.1f%%", record.engagementRate())} eng",
+                    text = "${MediaUtils.formatCompactCount(record.views)} views · ${MediaUtils.formatCompactCount(record.likes)} likes · ${String.format(java.util.Locale.US, "%.1f%%", record.engagementRate())} eng",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
                 Text(
-                    text = "${record.publishedAtLabel} · Avg watch ${String.format("%.1f%%", record.avgWatchPercent)}",
+                    text = "${record.publishedAtLabel} · Avg watch ${String.format(java.util.Locale.US, "%.1f%%", record.avgWatchPercent)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary.copy(alpha = 0.75f),
                 )

@@ -199,11 +199,14 @@ fun CameraPreviewSurface(
     }
 
     DisposableEffect(lifecycleOwner, useFrontCamera) {
+        var disposed = false
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
         val listener = Runnable {
+            if (disposed) return@Runnable
             try {
                 val provider = cameraProviderFuture.get()
+                if (disposed) return@Runnable
                 boundProvider = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -226,11 +229,14 @@ fun CameraPreviewSurface(
                 provider.bindToLifecycle(lifecycleOwner, selector, preview)
             } catch (e: Exception) {
                 Log.w("CameraPreview", "Unable to bind CameraX preview", e)
-                onCameraError(e.localizedMessage ?: "Camera unavailable.")
+                if (!disposed) {
+                    onCameraError(e.localizedMessage ?: "Camera unavailable.")
+                }
             }
         }
         cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
         onDispose {
+            disposed = true
             try {
                 boundProvider?.unbindAll()
             } catch (_: Exception) {

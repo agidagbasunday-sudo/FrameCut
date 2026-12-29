@@ -1,0 +1,572 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Rotate90DegreesCw
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.EditorCatalog
+import com.example.data.KeyframePoint
+import com.example.data.VideoProject
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.ElectricCoral
+import com.example.ui.theme.LuminousTeal
+import com.example.ui.theme.StudioSurfaceBorder
+import com.example.ui.theme.StudioSurfaceRaised
+import com.example.ui.theme.StudioVoid
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import java.util.Locale
+import java.util.UUID
+
+@Composable
+fun EffectsToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("VIDEO EFFECTS (VFX)", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
+        EditorCatalog.effects.chunked(3).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                row.forEach { fx ->
+                    val selected = project.effectId == fx.id
+                    Surface(
+                        color = if (selected) ElectricCoral.copy(alpha = 0.16f) else StudioSurfaceRaised,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .border(
+                                1.dp,
+                                if (selected) ElectricCoral else StudioSurfaceBorder,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onUpdate { it.copy(effectId = fx.id) } }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = fx.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) ElectricCoral else LuminousTeal,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = fx.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) TextPrimary else TextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (project.effectId != "none") {
+            ProSliderRow(
+                label = "Effect Intensity",
+                value = project.effectIntensity.toFloat(),
+                valueRange = 0.1f..1f,
+                valueLabel = "${(project.effectIntensity * 100).toInt()}%",
+                onValueChange = { v -> onUpdate { it.copy(effectIntensity = v.toDouble()) } },
+            )
+        }
+    }
+}
+
+@Composable
+fun AdjustProToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("COLOR ADJUST PRO", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+            OutlinedButton(
+                onClick = {
+                    onUpdate {
+                        it.copy(
+                            brightness = 0.0, contrast = 1.0, saturation = 1.0,
+                            warmth = 0.0, tint = 0.0, vignette = 0.0,
+                            sharpen = 0.0, opacity = 1.0,
+                        )
+                    }
+                },
+            ) {
+                Text("Reset All")
+            }
+        }
+        ProSliderRow("Exposure", project.brightness.toFloat(), -0.45f..0.45f,
+            String.format(Locale.US, "%+.2f", project.brightness)) { v ->
+            onUpdate { it.copy(brightness = v.toDouble()) }
+        }
+        ProSliderRow("Contrast", project.contrast.toFloat(), 0.5f..1.8f,
+            String.format(Locale.US, "%.2f", project.contrast)) { v ->
+            onUpdate { it.copy(contrast = v.toDouble()) }
+        }
+        ProSliderRow("Saturation", project.saturation.toFloat(), 0f..2f,
+            String.format(Locale.US, "%.2f", project.saturation)) { v ->
+            onUpdate { it.copy(saturation = v.toDouble()) }
+        }
+        ProSliderRow("Warmth", project.warmth.toFloat(), -1f..1f,
+            String.format(Locale.US, "%+.2f", project.warmth)) { v ->
+            onUpdate { it.copy(warmth = v.toDouble()) }
+        }
+        ProSliderRow("Tint", project.tint.toFloat(), -1f..1f,
+            String.format(Locale.US, "%+.2f", project.tint)) { v ->
+            onUpdate { it.copy(tint = v.toDouble()) }
+        }
+        ProSliderRow("Vignette", project.vignette.toFloat(), 0f..1f,
+            "${(project.vignette * 100).toInt()}%") { v ->
+            onUpdate { it.copy(vignette = v.toDouble()) }
+        }
+        ProSliderRow("Sharpen", project.sharpen.toFloat(), 0f..1f,
+            "${(project.sharpen * 100).toInt()}%") { v ->
+            onUpdate { it.copy(sharpen = v.toDouble()) }
+        }
+        ProSliderRow("Clip Opacity", project.opacity.toFloat(), 0.1f..1f,
+            "${(project.opacity * 100).toInt()}%") { v ->
+            onUpdate { it.copy(opacity = v.toDouble()) }
+        }
+    }
+}
+
+@Composable
+fun AudioToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val label = uri.lastPathSegment?.substringAfterLast('/')?.take(28) ?: "Imported Audio"
+            onUpdate { it.copy(audioTrackUri = uri.toString(), audioTrackLabel = label) }
+            onNotice("Attached audio: $label")
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("AUDIO, MUSIC & VOICE FX", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+        Button(
+            onClick = { audioPicker.launch(arrayOf("audio/*")) },
+            colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
+            modifier = Modifier.fillMaxWidth().testTag("import_audio_button"),
+        ) {
+            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(project.audioTrackLabel?.let { "Track: $it" } ?: "Import Audio File")
+        }
+
+        Text("Studio Sound Presets", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.audioTracks.forEach { tr ->
+                FilterChip(
+                    selected = project.audioTrackLabel == tr.label,
+                    onClick = {
+                        onUpdate {
+                            it.copy(
+                                audioTrackLabel = tr.label,
+                                beatMarkersEnabled = true,
+                            )
+                        }
+                    },
+                    label = { Text("${tr.label} · ${tr.bpm}") },
+                )
+            }
+        }
+
+        ProSliderRow("Volume", project.audioVolume.toFloat(), 0f..2f,
+            "${(project.audioVolume * 100).toInt()}%") { v ->
+            onUpdate { it.copy(audioVolume = v.toDouble()) }
+        }
+        ProSliderRow("Fade In (s)", project.audioFadeInSec.toFloat(), 0f..5f,
+            String.format(Locale.US, "%.1fs", project.audioFadeInSec)) { v ->
+            onUpdate { it.copy(audioFadeInSec = v.toDouble()) }
+        }
+        ProSliderRow("Fade Out (s)", project.audioFadeOutSec.toFloat(), 0f..5f,
+            String.format(Locale.US, "%.1fs", project.audioFadeOutSec)) { v ->
+            onUpdate { it.copy(audioFadeOutSec = v.toDouble()) }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Mute Original Clip Audio", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Switch(
+                checked = project.muteOriginalAudio,
+                onCheckedChange = { m -> onUpdate { it.copy(muteOriginalAudio = m) } },
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Timeline Beat Markers", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Switch(
+                checked = project.beatMarkersEnabled,
+                onCheckedChange = { b -> onUpdate { it.copy(beatMarkersEnabled = b) } },
+            )
+        }
+
+        Text("Voice Effects", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.voiceEffects.forEach { fx ->
+                FilterChip(
+                    selected = project.voiceEffectId == fx.id,
+                    onClick = { onUpdate { it.copy(voiceEffectId = fx.id) } },
+                    label = { Text(fx.label) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CanvasTransformToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("CANVAS & TRANSFORM", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+        Text("Aspect Ratio", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.aspectRatios.forEach { ratio ->
+                FilterChip(
+                    selected = project.aspectRatio == ratio,
+                    onClick = { onUpdate { it.copy(aspectRatio = ratio) } },
+                    label = { Text(ratio) },
+                )
+            }
+        }
+
+        Text("Canvas Background", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.canvasBgs.forEach { bg ->
+                val selected = project.canvasBgId == bg.id
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                Brush.linearGradient(listOf(Color(bg.startHex), Color(bg.endHex)))
+                            )
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) ElectricCoral else StudioSurfaceBorder,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable { onUpdate { it.copy(canvasBgId = bg.id) } },
+                    )
+                    Text(bg.label.take(8), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+            }
+        }
+
+        ProSliderRow("Zoom / Scale", project.zoomScale.toFloat(), 0.5f..2.5f,
+            String.format(Locale.US, "%.2fx", project.zoomScale)) { v ->
+            onUpdate { it.copy(zoomScale = v.toDouble()) }
+        }
+        ProSliderRow("Tilt / Rotation", project.rotationDeg.toFloat(), -180f..180f,
+            "${project.rotationDeg.toInt()}°") { v ->
+            onUpdate { it.copy(rotationDeg = v.toDouble()) }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { onUpdate { it.copy(rotationDeg = (it.rotationDeg + 90.0) % 360.0) } },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Rotate90DegreesCw, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("90°")
+            }
+            OutlinedButton(
+                onClick = { onUpdate { it.copy(flipHorizontal = !it.flipHorizontal) } },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Flip H")
+            }
+            OutlinedButton(
+                onClick = { onUpdate { it.copy(flipVertical = !it.flipVertical) } },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Flip, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Flip V")
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Show Aspect-Safe Grid Guides", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Switch(
+                checked = project.showGuides,
+                onCheckedChange = { g -> onUpdate { it.copy(showGuides = g) } },
+            )
+        }
+    }
+}
+
+@Composable
+fun SpeedCurveToolPanel(
+    project: VideoProject,
+    playFrac: Float,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+    onFreezeFrame: () -> Unit,
+) {
+    val activeCurve = EditorCatalog.speedCurveById(project.speedCurveId)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("SPEED CURVE & PLAYBACK", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
+
+        ProSliderRow("Base Speed", project.playbackSpeed.toFloat(), 0.2f..4.0f,
+            String.format(Locale.US, "%.1fx", project.playbackSpeed)) { v ->
+            onUpdate { it.copy(playbackSpeed = v.toDouble()) }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            listOf(0.5, 1.0, 1.5, 2.0, 4.0).forEach { spd ->
+                FilterChip(
+                    selected = kotlin.math.abs(project.playbackSpeed - spd) < 0.05,
+                    onClick = { onUpdate { it.copy(playbackSpeed = spd) } },
+                    label = { Text("${spd}x") },
+                )
+            }
+        }
+
+        Text("Curve Ramp Presets", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.speedCurves.forEach { curve ->
+                FilterChip(
+                    selected = project.speedCurveId == curve.id,
+                    onClick = { onUpdate { it.copy(speedCurveId = curve.id) } },
+                    label = { Text(curve.label) },
+                )
+            }
+        }
+
+        // Visual Speed Curve graph
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(StudioSurfaceRaised)
+                .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(8.dp))
+                .padding(8.dp),
+        ) {
+            val pts = activeCurve.points
+            if (pts.size >= 2) {
+                val path = Path()
+                pts.forEachIndexed { idx, value ->
+                    val x = (idx.toFloat() / (pts.size - 1)) * size.width
+                    val y = size.height - ((value / 3.2f).coerceIn(0.05f, 0.95f) * size.height)
+                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, color = LuminousTeal, style = Stroke(width = 4f))
+                val curSpeed = EditorCatalog.sampleSpeedCurve(activeCurve.id, playFrac)
+                val cx = playFrac.coerceIn(0f, 1f) * size.width
+                val cy = size.height - ((curSpeed / 3.2f).coerceIn(0.05f, 0.95f) * size.height)
+                drawCircle(color = ElectricCoral, radius = 7f, center = Offset(cx, cy))
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { onUpdate { it.copy(isReversed = !it.isReversed) } },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (project.isReversed) "Reverse: ON" else "Reverse: OFF",
+                    color = if (project.isReversed) ElectricCoral else TextPrimary)
+            }
+            OutlinedButton(
+                onClick = onFreezeFrame,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.AcUnit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Freeze (${project.freezeFrameCount})")
+            }
+        }
+    }
+}
+
+@Composable
+fun KeyframeToolPanel(
+    project: VideoProject,
+    playFrac: Float,
+    onJumpToFrac: (Float) -> Unit,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+) {
+    val nearest = project.keyframes.minByOrNull { kotlin.math.abs(it.timeFrac - playFrac) }
+        ?.takeIf { kotlin.math.abs(it.timeFrac - playFrac) < 0.08 }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("KEYFRAME ANIMATION", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+            Button(
+                onClick = {
+                    val existing = nearest
+                    if (existing == null) {
+                        val kf = KeyframePoint(
+                            id = "kf_${UUID.randomUUID().toString().take(6)}",
+                            timeFrac = playFrac.toDouble().coerceIn(0.0, 1.0),
+                            scale = project.zoomScale,
+                            rotationDeg = project.rotationDeg,
+                            opacity = project.opacity,
+                        )
+                        onUpdate { it.copy(keyframes = (it.keyframes + kf).sortedBy { k -> k.timeFrac }) }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = StudioVoid),
+                modifier = Modifier.testTag("add_keyframe_button"),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(if (nearest == null) "Add ◆" else "Selected ◆")
+            }
+        }
+
+        if (project.keyframes.isEmpty()) {
+            Text(
+                text = "Scrub the timeline and add diamond keyframes to smoothly animate zoom, rotation, opacity, and pan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+            return@Column
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            project.keyframes.forEachIndexed { idx, kf ->
+                FilterChip(
+                    selected = nearest?.id == kf.id,
+                    onClick = { onJumpToFrac(kf.timeFrac.toFloat()) },
+                    label = { Text("◆ ${idx + 1} (${(kf.timeFrac * 100).toInt()}%)") },
+                )
+            }
+        }
+
+        if (nearest != null) {
+            ProSliderRow("KF Scale", nearest.scale.toFloat(), 0.5f..2.4f,
+                String.format(Locale.US, "%.2fx", nearest.scale)) { v ->
+                onUpdate { p ->
+                    p.copy(keyframes = p.keyframes.map { if (it.id == nearest.id) it.copy(scale = v.toDouble()) else it })
+                }
+            }
+            ProSliderRow("KF Rotation", nearest.rotationDeg.toFloat(), -180f..180f,
+                "${nearest.rotationDeg.toInt()}°") { v ->
+                onUpdate { p ->
+                    p.copy(keyframes = p.keyframes.map { if (it.id == nearest.id) it.copy(rotationDeg = v.toDouble()) else it })
+                }
+            }
+            ProSliderRow("KF Opacity", nearest.opacity.toFloat(), 0.1f..1f,
+                "${(nearest.opacity * 100).toInt()}%") { v ->
+                onUpdate { p ->
+                    p.copy(keyframes = p.keyframes.map { if (it.id == nearest.id) it.copy(opacity = v.toDouble()) else it })
+                }
+            }
+            ProSliderRow("KF Pan X", nearest.offsetX.toFloat(), -120f..120f, "${nearest.offsetX.toInt()}px") { v ->
+                onUpdate { p ->
+                    p.copy(keyframes = p.keyframes.map { if (it.id == nearest.id) it.copy(offsetX = v.toDouble()) else it })
+                }
+            }
+            ProSliderRow("KF Pan Y", nearest.offsetY.toFloat(), -120f..120f, "${nearest.offsetY.toInt()}px") { v ->
+                onUpdate { p ->
+                    p.copy(keyframes = p.keyframes.map { if (it.id == nearest.id) it.copy(offsetY = v.toDouble()) else it })
+                }
+            }
+            OutlinedButton(
+                onClick = { onUpdate { p -> p.copy(keyframes = p.keyframes.filterNot { it.id == nearest.id }) } },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricCoral)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Delete Keyframe", color = ElectricCoral)
+            }
+        }
+    }
+}

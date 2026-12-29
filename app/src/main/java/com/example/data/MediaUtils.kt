@@ -11,29 +11,58 @@ import android.widget.Toast
 import androidx.core.graphics.scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 object MediaUtils {
+    private fun isImageUri(context: Context, uri: Uri): Boolean {
+        val path = uri.path.orEmpty().lowercase(Locale.US)
+        if (path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp")) {
+            return true
+        }
+        val mime = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        return mime?.startsWith("image/") == true
+    }
+
     suspend fun loadFrameOrPoster(
         context: Context,
         project: VideoProject,
         timeMs: Long = 0L,
         maxDimension: Int = 512,
     ): Bitmap? = withContext(Dispatchers.IO) {
-        try {
-            val uriStr = project.sourceUri
-            if (!uriStr.isNullOrBlank()) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, Uri.parse(uriStr))
-                    val raw = retriever.getFrameAtTime(
-                        timeMs * 1000L,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                    )
-                    if (raw != null) return@withContext scaleDown(raw, maxDimension)
-                } finally {
-                    retriever.release()
+        val uriStr = project.sourceUri
+        if (!uriStr.isNullOrBlank()) {
+            try {
+                val uri = Uri.parse(uriStr)
+                if (isImageUri(context, uri)) {
+                    val decodedImg = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                    if (decodedImg != null) return@withContext scaleDown(decodedImg, maxDimension)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        val raw = retriever.getFrameAtTime(
+                            timeMs.coerceAtLeast(0L) * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        )
+                        if (raw != null) return@withContext scaleDown(raw, maxDimension)
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
+            } catch (_: Exception) {
+                // Fall back to bundled poster drawable below
             }
+        }
+        try {
             val resId = StudioCatalog.drawableForKey(project.thumbnailKey)
             val decoded = BitmapFactory.decodeResource(context.resources, resId)
             decoded?.let { scaleDown(it, maxDimension) }
@@ -77,12 +106,12 @@ object MediaUtils {
         val mins = totalSec / 60L
         val secs = totalSec % 60L
         val centis = (clamped % 1000L) / 10L
-        return String.format("%02d:%02d.%02d", mins, secs, centis)
+        return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
     }
 
     fun formatCompactCount(count: Long): String = when {
-        count >= 1_000_000L -> String.format("%.1fM", count / 1_000_000.0)
-        count >= 1_000L -> String.format("%.1fK", count / 1_000.0)
+        count >= 1_000_000L -> String.format(Locale.US, "%.1fM", count / 1_000_000.0)
+        count >= 1_000L -> String.format(Locale.US, "%.1fK", count / 1_000.0)
         else -> count.toString()
     }
 
@@ -100,10 +129,21 @@ object MediaUtils {
             if (hashtags.isNotEmpty()) append(hashtags.joinToString(" "))
         }.trim()
 
+        val parsedUri = sourceUri?.takeIf { it.isNotBlank() }?.let {
+            try { Uri.parse(it) } catch (_: Exception) { null }
+        }
+        // Only attach content:// URIs in EXTRA_STREAM to avoid FileUriExposedException on Android 7.0+
+        val shareableUri = parsedUri?.takeIf { it.scheme.equals("content", ignoreCase = true) }
+
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            if (!sourceUri.isNullOrBlank()) {
-                type = "video/*"
-                putExtra(Intent.EXTRA_STREAM, Uri.parse(sourceUri))
+            if (shareableUri != null) {
+                val detectedMime = try {
+                    context.contentResolver.getType(shareableUri)
+                } catch (_: Exception) {
+                    null
+                }
+                type = detectedMime ?: if (isImageUri(context, shareableUri)) "image/*" else "video/*"
+                putExtra(Intent.EXTRA_STREAM, shareableUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } else {
                 type = "text/plain"
@@ -118,6 +158,8 @@ object MediaUtils {
                 context.startActivity(targeted)
                 return
             } catch (_: ActivityNotFoundException) {
+                // Fall through cleanly to system chooser sheet
+            } catch (_: SecurityException) {
                 // Fall through cleanly to system chooser sheet
             }
         }

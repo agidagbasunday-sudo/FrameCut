@@ -48,6 +48,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,7 +114,9 @@ fun ReactScreen(
     var isRecording by remember { mutableStateOf(false) }
     var recordedMs by remember { mutableLongStateOf(0L) }
     var activeSticker by remember { mutableStateOf<String?>(null) }
-    var pickedUri by remember { mutableStateOf<String?>(activeProject?.sourceUri) }
+    var pickedUri by remember(activeProject?.id, activeProject?.sourceUri) {
+        mutableStateOf(activeProject?.sourceUri)
+    }
     var pipOffsetX by remember { mutableFloatStateOf(0f) }
     var pipOffsetY by remember { mutableFloatStateOf(0f) }
 
@@ -381,6 +384,7 @@ fun ReactScreen(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .border(
                                 1.dp,
                                 if (selected) LuminousTeal else StudioSurfaceBorder,
@@ -415,6 +419,7 @@ fun ReactScreen(
                         color = StudioSurface,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(999.dp))
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { activeSticker = tag }
