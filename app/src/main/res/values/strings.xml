@@ -2,6 +2,7 @@
     <string name="app_name">FrameCut</string>
     <string name="tagline">Edit, react, upscale to 4K, and go live everywhere.</string>
     <string name="sign_in_google">Sign in with Google</string>
+    <string name="default_web_client_id" translatable="false"></string>
     <string name="nav_studio">Studio</string>
     <string name="nav_editor">Editor</string>
     <string name="nav_react">React</string>
