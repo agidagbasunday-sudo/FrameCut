@@ -207,6 +207,28 @@ class LocalStudioStore(private val context: Context) {
                             textOverlays = EditorJsonCodec.decodeTextOverlays(o.optJSONArray("textOverlays")),
                             stickerOverlays = EditorJsonCodec.decodeStickers(o.optJSONArray("stickerOverlays")),
                             keyframes = EditorJsonCodec.decodeKeyframes(o.optJSONArray("keyframes")),
+                            clips = EditorJsonCodec.decodeClips(o.optJSONArray("clips")),
+                            thumbnailPath = o.optString("thumbnailPath").takeIf { it.isNotBlank() },
+                            exportedVideoUri = o.optString("exportedVideoUri").takeIf { it.isNotBlank() },
+                            exportedVideoPath = o.optString("exportedVideoPath").takeIf { it.isNotBlank() },
+                            isUserImported = o.optBoolean("isUserImported", o.optString("sourceUri").isNotBlank()),
+                            chromaKeyEnabled = o.optBoolean("chromaKeyEnabled", false),
+                            chromaKeyColorHex = o.optLong("chromaKeyColorHex", 0xFF00B140L),
+                            chromaKeyIntensity = o.optDouble("chromaKeyIntensity", 0.28),
+                            chromaKeySmoothness = o.optDouble("chromaKeySmoothness", 0.14),
+                            chromaKeySpill = o.optDouble("chromaKeySpill", 0.55),
+                            chromaKeyBgId = o.optString("chromaKeyBgId", "studio_dark"),
+                            chromaKeyBgUri = o.optString("chromaKeyBgUri").takeIf { it.isNotBlank() },
+                            eqPresetId = o.optString("eqPresetId", "flat"),
+                            eqBandsDb = run {
+                                val eqArr = o.optJSONArray("eqBandsDb")
+                                if (eqArr != null && eqArr.length() == 5) {
+                                    List(5) { idx -> eqArr.optDouble(idx, 0.0).coerceIn(-12.0, 12.0) }
+                                } else listOf(0.0, 0.0, 0.0, 0.0, 0.0)
+                            },
+                            noiseReductionEnabled = o.optBoolean("noiseReductionEnabled", false),
+                            noiseReductionStrength = o.optDouble("noiseReductionStrength", 0.55),
+                            noiseHighPassEnabled = o.optBoolean("noiseHighPassEnabled", true),
                         )
                     )
                 }
@@ -276,6 +298,23 @@ class LocalStudioStore(private val context: Context) {
                     put("textOverlays", EditorJsonCodec.encodeTextOverlays(p.textOverlays))
                     put("stickerOverlays", EditorJsonCodec.encodeStickers(p.stickerOverlays))
                     put("keyframes", EditorJsonCodec.encodeKeyframes(p.keyframes))
+                    put("clips", EditorJsonCodec.encodeClips(p.clips))
+                    put("thumbnailPath", p.thumbnailPath.orEmpty())
+                    put("exportedVideoUri", p.exportedVideoUri.orEmpty())
+                    put("exportedVideoPath", p.exportedVideoPath.orEmpty())
+                    put("isUserImported", p.isUserImported)
+                    put("chromaKeyEnabled", p.chromaKeyEnabled)
+                    put("chromaKeyColorHex", p.chromaKeyColorHex)
+                    put("chromaKeyIntensity", p.chromaKeyIntensity)
+                    put("chromaKeySmoothness", p.chromaKeySmoothness)
+                    put("chromaKeySpill", p.chromaKeySpill)
+                    put("chromaKeyBgId", p.chromaKeyBgId)
+                    put("chromaKeyBgUri", p.chromaKeyBgUri.orEmpty())
+                    put("eqPresetId", p.eqPresetId)
+                    put("eqBandsDb", JSONArray(p.eqBandsDb))
+                    put("noiseReductionEnabled", p.noiseReductionEnabled)
+                    put("noiseReductionStrength", p.noiseReductionStrength)
+                    put("noiseHighPassEnabled", p.noiseHighPassEnabled)
                 })
             }
             projectsFile.writeText(arr.toString())

@@ -280,13 +280,15 @@ private fun FrameCutShell(
                                 showBgRemover = true
                             },
                             onLoadStarterPack = { viewModel.loadStarterPack() },
-                            onCreateProject = { title, uri, key, duration, aspect ->
+                            onCreateProject = { title, uri, key, duration, aspect, thumbPath ->
                                 viewModel.createProjectFromImport(
                                     title = title,
                                     sourceUri = uri,
                                     thumbnailKey = key,
                                     durationMs = duration,
                                     aspectRatio = aspect,
+                                    thumbnailPath = thumbPath,
+                                    isUserImported = !uri.isNullOrBlank(),
                                     onCreated = { currentTab = FrameCutTab.EDITOR },
                                 )
                             },
@@ -328,14 +330,18 @@ private fun FrameCutShell(
 
                         FrameCutTab.REACT -> ReactScreen(
                             activeProject = selectedProject,
-                            onSaveReactionToEditor = { title, sourceUri, duration ->
+                            onSaveReactionToEditor = { title, sourceUri, duration, overlayUri, overlayMask, thumbPath, aspect ->
                                 viewModel.createProjectFromImport(
                                     title = title,
                                     sourceUri = sourceUri,
                                     thumbnailKey = "creator_desk",
                                     durationMs = duration,
-                                    aspectRatio = "9:16",
+                                    aspectRatio = aspect,
                                     reactionProject = true,
+                                    thumbnailPath = thumbPath,
+                                    isUserImported = !sourceUri.isNullOrBlank(),
+                                    overlayUri = overlayUri,
+                                    overlayMask = overlayMask,
                                     onCreated = { currentTab = FrameCutTab.EDITOR },
                                 )
                             },

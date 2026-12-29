@@ -40,10 +40,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VideoFile
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
 import com.example.data.PublishPlatform
 import com.example.data.StudioCatalog
 import com.example.data.VideoProject
+import java.io.File
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ElectricCoral
 import com.example.ui.theme.InstagramMagenta
@@ -80,19 +85,54 @@ fun FrameCutPosterImage(
     colorFilter: ColorFilter? = null,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
+    val context = LocalContext.current
+    val videoImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components {
+                add(VideoFrameDecoder.Factory())
+            }
+            .crossfade(true)
+            .build()
+    }
+
+    val localThumbFile = remember(project.thumbnailPath) {
+        project.thumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val hasUserSource = project.isUserImported || !project.sourceUri.isNullOrBlank()
     val drawableRes = StudioCatalog.drawableForKey(project.thumbnailKey)
     val previewPainter = if (LocalInspectionMode.current) painterResource(drawableRes) else null
-    val model: Any = project.sourceUri?.takeIf { it.isNotBlank() } ?: drawableRes
 
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        placeholder = previewPainter,
-        error = painterResource(drawableRes),
-        colorFilter = colorFilter,
-        contentScale = contentScale,
-        modifier = modifier,
-    )
+    val model: Any? = when {
+        localThumbFile != null -> localThumbFile
+        !project.sourceUri.isNullOrBlank() -> project.sourceUri
+        !hasUserSource -> drawableRes
+        else -> null
+    }
+
+    if (model == null) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier.background(StudioVoid),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VideoFile,
+                contentDescription = contentDescription,
+                tint = LuminousTeal.copy(alpha = 0.7f),
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    } else {
+        AsyncImage(
+            model = model,
+            imageLoader = videoImageLoader,
+            contentDescription = contentDescription,
+            placeholder = previewPainter,
+            error = if (hasUserSource) null else painterResource(drawableRes),
+            colorFilter = colorFilter,
+            contentScale = contentScale,
+            modifier = modifier.background(StudioVoid),
+        )
+    }
 }
 
 @Composable
@@ -101,10 +141,16 @@ fun ResolutionBadge(
     upscaleEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val is4K = resolution == "4K"
-    val bg = if (is4K) LuminousTeal.copy(alpha = 0.18f) else StudioVoid.copy(alpha = 0.65f)
-    val border = if (is4K) LuminousTeal else StudioSurfaceBorder
-    val fg = if (is4K) LuminousTeal else MaterialTheme.colorScheme.onSurface
+    val isUltra = resolution == "4K"
+    val isHigh = resolution == "2K" || resolution == "1K"
+    val accent = when {
+        isUltra -> LuminousTeal
+        resolution == "2K" -> AmberGold
+        resolution == "1K" -> ElectricCoral
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val bg = if (isUltra || isHigh) accent.copy(alpha = 0.16f) else StudioVoid.copy(alpha = 0.65f)
+    val border = if (isUltra || isHigh) accent else StudioSurfaceBorder
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
@@ -113,9 +159,9 @@ fun ResolutionBadge(
             .padding(horizontal = 7.dp, vertical = 3.dp)
     ) {
         Text(
-            text = if (is4K && upscaleEnabled) "4K AI" else resolution,
+            text = if (isUltra && upscaleEnabled) "4K AI" else resolution,
             style = MaterialTheme.typography.labelSmall,
-            color = fg,
+            color = accent,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -249,3 +295,224 @@ fun CameraPreviewSurface(
         modifier = modifier.fillMaxSize(),
     )
 }
+
+/**
+ * Binds both CameraX Preview and VideoCapture<Recorder> to the lifecycle so Instant React
+ * can genuinely record the user's facecam + microphone into a real .mp4 file while the
+ * uploaded downloaded video plays alongside in real time.
+ */
+@Composable
+fun ReactCameraRecorderSurface(
+    useFrontCamera: Boolean,
+    onVideoCaptureReady: (androidx.camera.video.VideoCapture<androidx.camera.video.Recorder>?) -> Unit,
+    modifier: Modifier = Modifier,
+    onCameraError: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember(context) {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, useFrontCamera) {
+        var disposed = false
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        var boundProvider: ProcessCameraProvider? = null
+        val listener = Runnable {
+            if (disposed) return@Runnable
+            try {
+                val provider = cameraProviderFuture.get()
+                if (disposed) return@Runnable
+                boundProvider = provider
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+                val recorder = androidx.camera.video.Recorder.Builder()
+                    .setQualitySelector(
+                        androidx.camera.video.QualitySelector.from(
+                            androidx.camera.video.Quality.SD,
+                            androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(
+                                androidx.camera.video.Quality.SD
+                            ),
+                        )
+                    )
+                    .build()
+                val videoCapture = androidx.camera.video.VideoCapture.withOutput(recorder)
+                val preferred = if (useFrontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                val selector = when {
+                    provider.hasCamera(preferred) -> preferred
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> {
+                        onVideoCaptureReady(null)
+                        onCameraError("No physical camera detected on this device.")
+                        return@Runnable
+                    }
+                }
+                provider.unbindAll()
+                try {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, videoCapture)
+                    onVideoCaptureReady(videoCapture)
+                } catch (vcErr: Exception) {
+                    Log.w("ReactCameraRecorder", "VideoCapture bind failed, falling back to preview only", vcErr)
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                    onVideoCaptureReady(null)
+                }
+            } catch (e: Exception) {
+                Log.w("ReactCameraRecorder", "Unable to bind CameraX recorder", e)
+                if (!disposed) {
+                    onVideoCaptureReady(null)
+                    onCameraError(e.localizedMessage ?: "Camera unavailable.")
+                }
+            }
+        }
+        cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
+        onDispose {
+            disposed = true
+            onVideoCaptureReady(null)
+            try {
+                boundProvider?.unbindAll()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = modifier.fillMaxSize(),
+    )
+}
+
+/**
+ * Binds CameraX Preview + YUV_420_888 ImageAnalysis for real-time RTMP/RTMPS hardware encoding
+ * with optional live torch control on the back camera.
+ */
+@Composable
+fun LiveCameraEncoderSurface(
+    useFrontCamera: Boolean,
+    torchEnabled: Boolean,
+    onFrame: (androidx.camera.core.ImageProxy) -> Unit,
+    modifier: Modifier = Modifier,
+    onCameraError: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val previewView = remember(context) {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+    val currentOnFrame = androidx.compose.runtime.rememberUpdatedState(onFrame)
+    val analysisExecutor = remember {
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+    val cameraRef = remember {
+        androidx.compose.runtime.mutableStateOf<androidx.camera.core.Camera?>(null)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(cameraRef.value, torchEnabled, useFrontCamera) {
+        val cam = cameraRef.value ?: return@LaunchedEffect
+        try {
+            if (cam.cameraInfo.hasFlashUnit()) {
+                cam.cameraControl.enableTorch(torchEnabled && !useFrontCamera)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                analysisExecutor.shutdownNow()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, useFrontCamera) {
+        var disposed = false
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        var boundProvider: ProcessCameraProvider? = null
+        val listener = Runnable {
+            if (disposed) return@Runnable
+            try {
+                val provider = cameraProviderFuture.get()
+                if (disposed) return@Runnable
+                boundProvider = provider
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+                val analysis = androidx.camera.core.ImageAnalysis.Builder()
+                    .setOutputImageFormat(androidx.camera.core.ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                    .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { useCase ->
+                        useCase.setAnalyzer(analysisExecutor) { imageProxy ->
+                            currentOnFrame.value(imageProxy)
+                        }
+                    }
+                val preferred = if (useFrontCamera) {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                }
+                val selector = when {
+                    provider.hasCamera(preferred) -> preferred
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> {
+                        cameraRef.value = null
+                        onCameraError("No physical camera detected on this device.")
+                        return@Runnable
+                    }
+                }
+                provider.unbindAll()
+                cameraRef.value = try {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                } catch (err: Exception) {
+                    Log.w("LiveCameraEncoder", "ImageAnalysis bind failed, preview only", err)
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                }
+            } catch (e: Exception) {
+                Log.w("LiveCameraEncoder", "Unable to bind live camera", e)
+                if (!disposed) {
+                    cameraRef.value = null
+                    onCameraError(e.localizedMessage ?: "Camera unavailable.")
+                }
+            }
+        }
+        cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
+        onDispose {
+            disposed = true
+            cameraRef.value = null
+            try {
+                boundProvider?.unbindAll()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = modifier.fillMaxSize(),
+    )
+}
+

@@ -7,6 +7,25 @@ import org.json.JSONObject
 
 @Keep
 @Immutable
+data class TimelineClip(
+    val id: String = "",
+    val sourceUri: String = "",
+    val title: String = "Clip",
+    val thumbnailPath: String? = null,
+    val sourceDurationMs: Long = 15000L,
+    val inMs: Long = 0L,
+    val outMs: Long = 15000L,
+    val speed: Double = 1.0,
+    val volume: Double = 1.0,
+    val muted: Boolean = false,
+    val transitionAfterId: String = "",
+    val transitionDurationMs: Long = 550L,
+) {
+    fun trimmedDurationMs(): Long = (outMs - inMs).coerceAtLeast(300L)
+}
+
+@Keep
+@Immutable
 data class TextOverlayItem(
     val id: String = "",
     val text: String = "Tap to edit",
@@ -69,6 +88,7 @@ data class VideoEffectPreset(
     val id: String,
     val label: String,
     val badge: String,
+    val category: String = "Basic",
 )
 
 @Immutable
@@ -102,8 +122,72 @@ data class AudioTrackPreset(
     val mood: String,
 )
 
+@Immutable
+data class ChromaKeyColorPreset(
+    val id: String,
+    val label: String,
+    val colorHex: Long,
+)
+
+@Immutable
+data class ChromaKeyBgPreset(
+    val id: String,
+    val label: String,
+    val topHex: Long,
+    val bottomHex: Long,
+)
+
+@Immutable
+data class EqPreset(
+    val id: String,
+    val label: String,
+    val bandsDb: List<Float>,
+)
+
 object EditorCatalog {
     val aspectRatios = listOf("9:16", "16:9", "1:1", "4:5", "21:9")
+
+    val effectCategories = listOf("All", "Retro", "Glitch", "Light", "Motion", "Frame")
+
+    val chromaKeyColors = listOf(
+        ChromaKeyColorPreset("green", "Green", 0xFF00B140L),
+        ChromaKeyColorPreset("neon_green", "Bright", 0xFF00E639L),
+        ChromaKeyColorPreset("blue", "Blue", 0xFF0047BBL),
+        ChromaKeyColorPreset("cyan", "Cyan", 0xFF00C2FFL),
+        ChromaKeyColorPreset("magenta", "Pink", 0xFFFF00AAL),
+        ChromaKeyColorPreset("white", "White", 0xFFF4F6F8L),
+        ChromaKeyColorPreset("black", "Black", 0xFF0C1018L),
+    )
+
+    val chromaKeyBackgrounds = listOf(
+        ChromaKeyBgPreset("canvas", "Canvas BG", 0xFF151C28L, 0xFF0A0D14L),
+        ChromaKeyBgPreset("studio_dark", "Obsidian", 0xFF0A0E16L, 0xFF182235L),
+        ChromaKeyBgPreset("studio_white", "White", 0xFFF8FAFCL, 0xFFE2E8F0L),
+        ChromaKeyBgPreset("coral_dusk", "Coral Dusk", 0xFFFF4D6DL, 0xFF2B1022L),
+        ChromaKeyBgPreset("teal_abyss", "Teal Glow", 0xFF00B8A9L, 0xFF09131CL),
+        ChromaKeyBgPreset("gold_sunset", "Sunset", 0xFFFFB547L, 0xFF3E1C11L),
+        ChromaKeyBgPreset("cyber_studio", "Cyber", 0xFF7C3AEDL, 0xFF0F172AL),
+        ChromaKeyBgPreset("newsroom", "Newsroom", 0xFF1E3A8AL, 0xFF0B1120L),
+    )
+
+    fun chromaKeyBgById(id: String): ChromaKeyBgPreset =
+        chromaKeyBackgrounds.firstOrNull { it.id == id } ?: chromaKeyBackgrounds[1]
+
+    val eqBandLabels = listOf("60Hz", "230Hz", "910Hz", "3.6k", "12k")
+
+    val eqPresets = listOf(
+        EqPreset("flat", "Flat", listOf(0f, 0f, 0f, 0f, 0f)),
+        EqPreset("vocal", "Vocal Boost", listOf(-2f, 1f, 4f, 6f, 3f)),
+        EqPreset("podcast", "Podcast", listOf(-3f, 2f, 3f, 5f, 2f)),
+        EqPreset("bass", "Bass Boost", listOf(8f, 5f, 0f, -1f, 1f)),
+        EqPreset("air", "Crisp Air", listOf(-1f, -1f, 1f, 4f, 7f)),
+        EqPreset("cinema", "Cinema", listOf(6f, 2f, -1f, 3f, 4f)),
+        EqPreset("warm", "Warmth", listOf(4f, 4f, 1f, -2f, -2f)),
+        EqPreset("de_boom", "De-Boom", listOf(-7f, -4f, 1f, 3f, 2f)),
+    )
+
+    fun eqPresetById(id: String): EqPreset =
+        eqPresets.firstOrNull { it.id == id } ?: eqPresets.first()
 
     val textStyles = listOf(
         TextStylePreset("clean", "Clean"),
@@ -164,18 +248,37 @@ object EditorCatalog {
     )
 
     val effects = listOf(
-        VideoEffectPreset("none", "None", "OFF"),
-        VideoEffectPreset("film_grain", "Film Grain", "FILM"),
-        VideoEffectPreset("vhs", "VHS Retro", "RETRO"),
-        VideoEffectPreset("glitch_rgb", "Glitch RGB", "RGB"),
-        VideoEffectPreset("light_leak", "Light Leak", "WARM"),
-        VideoEffectPreset("vignette_glow", "Vignette", "CINE"),
-        VideoEffectPreset("sparkle", "Sparkle", "GLOW"),
-        VideoEffectPreset("chromatic", "Chromatic", "EDGE"),
-        VideoEffectPreset("shake", "Impact Shake", "BEAT"),
-        VideoEffectPreset("neon_edge", "Neon Frame", "NEON"),
-        VideoEffectPreset("cinemascope", "Cinema Bars", "2.39"),
-        VideoEffectPreset("soft_blur", "Soft Edge", "BLUR"),
+        VideoEffectPreset("none", "None", "OFF", "All"),
+        // Retro & Film
+        VideoEffectPreset("film_grain", "Film Grain", "FILM", "Retro"),
+        VideoEffectPreset("vhs", "VHS Retro", "VHS", "Retro"),
+        VideoEffectPreset("retro_sepia", "90s Sepia", "90S", "Retro"),
+        VideoEffectPreset("rec_hud", "Camcorder", "REC", "Retro"),
+        VideoEffectPreset("polaroid", "Polaroid", "INSTA", "Retro"),
+        // Glitch & Cyber
+        VideoEffectPreset("glitch_rgb", "Glitch RGB", "RGB", "Glitch"),
+        VideoEffectPreset("chromatic", "Chromatic", "EDGE", "Glitch"),
+        VideoEffectPreset("prism_shift", "Prism", "PRISM", "Glitch"),
+        VideoEffectPreset("cyber_grid", "Cyber Grid", "GRID", "Glitch"),
+        VideoEffectPreset("strobe", "Strobe", "FLASH", "Glitch"),
+        // Light & Glow
+        VideoEffectPreset("light_leak", "Light Leak", "WARM", "Light"),
+        VideoEffectPreset("sunset_flare", "Lens Flare", "SUN", "Light"),
+        VideoEffectPreset("dream_bloom", "Dream Bloom", "HALO", "Light"),
+        VideoEffectPreset("sparkle", "Sparkle", "GLOW", "Light"),
+        VideoEffectPreset("bokeh", "Soft Bokeh", "BOKEH", "Light"),
+        VideoEffectPreset("soft_blur", "Soft Edge", "BLUR", "Light"),
+        // Motion & Party
+        VideoEffectPreset("shake", "Impact Shake", "BEAT", "Motion"),
+        VideoEffectPreset("disco_pulse", "Party Pulse", "CLUB", "Motion"),
+        VideoEffectPreset("speed_lines", "Anime Lines", "ZOOM", "Motion"),
+        VideoEffectPreset("rain_streaks", "Rain", "RAIN", "Motion"),
+        VideoEffectPreset("snow_drift", "Snowfall", "SNOW", "Motion"),
+        // Frame & Cinema
+        VideoEffectPreset("vignette_glow", "Vignette", "CINE", "Frame"),
+        VideoEffectPreset("neon_edge", "Neon Frame", "NEON", "Frame"),
+        VideoEffectPreset("cinemascope", "Cinema Bars", "2.39", "Frame"),
+        VideoEffectPreset("mirror_frame", "Split Glow", "DUAL", "Frame"),
     )
 
     val speedCurves = listOf(
@@ -330,6 +433,55 @@ object EditorJsonCodec {
                 put("offsetX", k.offsetX)
                 put("offsetY", k.offsetY)
             })
+        }
+    }
+
+    fun encodeClips(items: List<TimelineClip>): JSONArray = JSONArray().apply {
+        items.forEach { c ->
+            put(JSONObject().apply {
+                put("id", c.id)
+                put("sourceUri", c.sourceUri)
+                put("title", c.title)
+                put("thumbnailPath", c.thumbnailPath.orEmpty())
+                put("sourceDurationMs", c.sourceDurationMs)
+                put("inMs", c.inMs)
+                put("outMs", c.outMs)
+                put("speed", c.speed)
+                put("volume", c.volume)
+                put("muted", c.muted)
+                put("transitionAfterId", c.transitionAfterId)
+                put("transitionDurationMs", c.transitionDurationMs)
+            })
+        }
+    }
+
+    fun decodeClips(arr: JSONArray?): List<TimelineClip> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val src = o.optString("sourceUri")
+                if (src.isBlank()) continue
+                val dur = o.optLong("sourceDurationMs", 15000L).coerceAtLeast(300L)
+                val inMs = o.optLong("inMs", 0L).coerceIn(0L, dur - 200L)
+                val outMs = o.optLong("outMs", dur).coerceIn(inMs + 200L, dur)
+                add(
+                    TimelineClip(
+                        id = o.optString("id", "clip_$i"),
+                        sourceUri = src,
+                        title = o.optString("title", "Clip ${i + 1}"),
+                        thumbnailPath = o.optString("thumbnailPath").takeIf { it.isNotBlank() },
+                        sourceDurationMs = dur,
+                        inMs = inMs,
+                        outMs = outMs,
+                        speed = o.optDouble("speed", 1.0).coerceIn(0.25, 4.0),
+                        volume = o.optDouble("volume", 1.0).coerceIn(0.0, 2.0),
+                        muted = o.optBoolean("muted", false),
+                        transitionAfterId = o.optString("transitionAfterId", ""),
+                        transitionDurationMs = o.optLong("transitionDurationMs", 550L).coerceIn(200L, 1500L),
+                    )
+                )
+            }
         }
     }
 

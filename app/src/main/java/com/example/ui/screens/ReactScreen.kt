@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,25 +39,39 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,16 +86,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.MediaImporter
 import com.example.data.MediaUtils
 import com.example.data.ReactLayout
 import com.example.data.StudioCatalog
+import com.example.data.TimelineClip
 import com.example.data.VideoProject
-import com.example.ui.components.CameraPreviewSurface
-import com.example.ui.components.FrameCutPosterImage
+import com.example.ui.components.ReactCameraRecorderSurface
+import com.example.ui.components.RealVideoPlayerSurface
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ElectricCoral
@@ -90,12 +113,21 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
 fun ReactScreen(
     activeProject: VideoProject?,
-    onSaveReactionToEditor: (title: String, sourceUri: String?, durationMs: Long) -> Unit,
+    onSaveReactionToEditor: (
+        title: String,
+        sourceUri: String?,
+        durationMs: Long,
+        overlayUri: String?,
+        overlayMask: String,
+        thumbnailPath: String?,
+        aspectRatio: String,
+    ) -> Unit,
     onNotice: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -107,41 +139,192 @@ fun ReactScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var useFrontCamera by remember { mutableStateOf(true) }
     var micMuted by remember { mutableStateOf(false) }
+    var sourceMuted by remember { mutableStateOf(false) }
+    var sourceVolume by remember { mutableFloatStateOf(0.85f) }
     var layoutMode by remember { mutableStateOf(ReactLayout.BUBBLE_PIP) }
+    var useCountdown by remember { mutableStateOf(true) }
+    var countdownSec by remember { mutableIntStateOf(0) }
+    var pendingAutoRecord by remember { mutableStateOf(false) }
+
+    var isImporting by remember { mutableStateOf(false) }
+    var isVideoPlaying by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
     var recordedMs by remember { mutableLongStateOf(0L) }
+    var sourcePositionMs by remember { mutableLongStateOf(0L) }
+    var seekRequestMs by remember { mutableStateOf<Long?>(null) }
+    var restartSignal by remember { mutableIntStateOf(0) }
+
     var activeSticker by remember { mutableStateOf<String?>(null) }
-    var pickedUri by remember(activeProject?.id, activeProject?.sourceUri) {
-        mutableStateOf(activeProject?.sourceUri)
-    }
     var pipOffsetX by remember { mutableFloatStateOf(0f) }
     var pipOffsetY by remember { mutableFloatStateOf(0f) }
+
+    // Loaded downloaded video state (independent of demo projects)
+    var loadedTitle by remember(activeProject?.id) {
+        mutableStateOf(activeProject?.takeIf { it.isUserImported }?.title)
+    }
+    var pickedUri by remember(activeProject?.id, activeProject?.sourceUri) {
+        mutableStateOf(activeProject?.takeIf { !it.sourceUri.isNullOrBlank() }?.sourceUri)
+    }
+    var pickedDurationMs by remember(activeProject?.id) {
+        mutableLongStateOf(activeProject?.durationMs?.coerceAtLeast(1000L) ?: 15000L)
+    }
+    var pickedThumbPath by remember(activeProject?.id) {
+        mutableStateOf(activeProject?.thumbnailPath)
+    }
+    var pickedAspect by remember(activeProject?.id) {
+        mutableStateOf(activeProject?.aspectRatio ?: "9:16")
+    }
+
+    // Real CameraX VideoCapture state
+    var videoCaptureRef by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var lastRecordedFileUri by remember { mutableStateOf<String?>(null) }
+    var lastRecordedDurationMs by remember { mutableLongStateOf(0L) }
+
+    val handleImportedUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            isImporting = true
+            val res = MediaImporter.importVideo(context, uri)
+            isImporting = false
+            res.onSuccess { info ->
+                pickedUri = info.localUri
+                loadedTitle = info.title
+                pickedDurationMs = info.durationMs.coerceAtLeast(1000L)
+                pickedThumbPath = info.thumbnailPath
+                pickedAspect = info.aspectRatio
+                sourcePositionMs = 0L
+                restartSignal++
+                isVideoPlaying = true
+                lastRecordedFileUri = null
+                onNotice("Loaded \"${info.title}\" — tap Record to react live!")
+            }.onFailure { err ->
+                onNotice(err.localizedMessage ?: "Unable to import selected video.")
+            }
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        hasCameraPermission = result[Manifest.permission.CAMERA] == true
-        if (!hasCameraPermission) {
+        val camOk = result[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val audOk = result[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = camOk
+        hasAudioPermission = audOk
+        if (!camOk) {
+            pendingAutoRecord = false
             onNotice("Enable camera permission to record live Instant React facecam.")
+        } else if (pendingAutoRecord) {
+            pendingAutoRecord = false
+            if (useCountdown) countdownSec = 3 else {
+                // Defer slightly via LaunchedEffect-friendly state trigger using countdownSec = 1 or flag
+                countdownSec = 1
+            }
         }
     }
 
-    val clipPicker = rememberLauncherForActivityResult(
+    // Gallery / Photo Picker for downloaded videos
+    val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
+        if (uri != null) handleImportedUri(uri)
+    }
+
+    // System File Picker (great for Downloads folder, Telegram, WhatsApp, Chrome downloads)
+    val filesPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handleImportedUri(uri)
+    }
+
+    val startRealRecording: () -> Unit = {
+        val vc = videoCaptureRef
+        lastRecordedFileUri = null
+        recordedMs = 0L
+        if (pickedUri != null) {
+            restartSignal++
+            isVideoPlaying = true
+        }
+        if (vc != null && hasCameraPermission) {
             try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
+                val outDir = File(context.filesDir, "media").apply { mkdirs() }
+                val outFile = File(outDir, "react_${System.currentTimeMillis()}.mp4")
+                val outputOptions = FileOutputOptions.Builder(outFile).build()
+                var pending = vc.output.prepareRecording(context, outputOptions)
+                if (hasAudioPermission && !micMuted) {
+                    try {
+                        pending = pending.withAudioEnabled()
+                    } catch (_: SecurityException) {
+                    }
+                }
+                isRecording = true
+                activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    when (event) {
+                        is VideoRecordEvent.Finalize -> {
+                            isRecording = false
+                            activeRecording = null
+                            if (!event.hasError() && outFile.exists() && outFile.length() > 0L) {
+                                lastRecordedFileUri = Uri.fromFile(outFile).toString()
+                                lastRecordedDurationMs = recordedMs.coerceAtLeast(1500L)
+                                onNotice("Reaction recorded! Tap \"Edit Together\" to combine & export.")
+                            } else {
+                                val errMsg = event.cause?.localizedMessage ?: "Recording stopped."
+                                if (outFile.exists() && outFile.length() > 1024L) {
+                                    lastRecordedFileUri = Uri.fromFile(outFile).toString()
+                                    lastRecordedDurationMs = recordedMs.coerceAtLeast(1500L)
+                                    onNotice("Reaction saved. Ready to edit!")
+                                } else {
+                                    onNotice("Facecam recording issue: $errMsg")
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            } catch (e: Exception) {
+                isRecording = true
+                onNotice("Playing along in live mode (camera recorder busy: ${e.localizedMessage ?: "unavailable"}).")
             }
-            pickedUri = uri.toString()
-            onNotice("Loaded source clip for reaction.")
+        } else {
+            isRecording = true
+            if (!hasCameraPermission) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+            } else {
+                onNotice("Playing video along — live camera preview active.")
+            }
+        }
+    }
+
+    val stopRealRecording: () -> Unit = {
+        val rec = activeRecording
+        if (rec != null) {
+            rec.stop()
+            activeRecording = null
+        } else {
+            isRecording = false
+            onNotice("Stopped reaction (${MediaUtils.formatTimecode(recordedMs).take(5)}). Tap Save to edit.")
+        }
+        isVideoPlaying = false
+    }
+
+    // Countdown before synchronized recording
+    LaunchedEffect(countdownSec) {
+        if (countdownSec > 0) {
+            delay(1000L)
+            countdownSec -= 1
+            if (countdownSec == 0) {
+                startRealRecording()
+            }
         }
     }
 
@@ -160,9 +343,29 @@ fun ReactScreen(
         }
     }
 
-    val sourcePreviewProject = remember(activeProject, pickedUri) {
-        (activeProject ?: VideoProject(title = "Viral Clip React", thumbnailKey = "alpine_drone"))
-            .copy(sourceUri = pickedUri)
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                activeRecording?.stop()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    val reactClips = remember(pickedUri, pickedDurationMs, loadedTitle) {
+        val uri = pickedUri
+        if (uri.isNullOrBlank()) emptyList()
+        else listOf(
+            TimelineClip(
+                id = "react_src",
+                sourceUri = uri,
+                title = loadedTitle ?: "Uploaded Video",
+                thumbnailPath = pickedThumbPath,
+                sourceDurationMs = pickedDurationMs,
+                inMs = 0L,
+                outMs = pickedDurationMs,
+            )
+        )
     }
 
     Column(
@@ -170,25 +373,27 @@ fun ReactScreen(
             .fillMaxSize()
             .background(StudioVoid),
     ) {
-        // Header
+        // Header with Gallery + Downloads File Picker
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("INSTANT REACT", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
                 Text(
-                    "Clipper Reaction Cam",
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = loadedTitle ?: "Upload & React Live",
+                    style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (isRecording) {
                     StatusPill(
@@ -198,7 +403,7 @@ fun ReactScreen(
                 }
                 IconButton(
                     onClick = {
-                        clipPicker.launch(
+                        galleryPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
                     },
@@ -210,6 +415,16 @@ fun ReactScreen(
                         tint = LuminousTeal,
                     )
                 }
+                IconButton(
+                    onClick = { filesPicker.launch(arrayOf("video/*")) },
+                    modifier = Modifier.testTag("react_pick_file_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = "Pick downloaded video from files",
+                        tint = AmberGold,
+                    )
+                }
             }
         }
 
@@ -218,27 +433,43 @@ fun ReactScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 14.dp)
                 .clip(MaterialTheme.shapes.large)
                 .background(Color(0xFF070A0E))
                 .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.large),
         ) {
             when (layoutMode) {
                 ReactLayout.BUBBLE_PIP -> {
-                    FrameCutPosterImage(
-                        project = sourcePreviewProject,
-                        contentDescription = "Clip being reacted to",
+                    ReactSourceStage(
+                        clips = reactClips,
+                        isPlaying = isVideoPlaying,
+                        volume = sourceVolume,
+                        muted = sourceMuted,
+                        seekRequestMs = seekRequestMs,
+                        restartSignal = restartSignal,
+                        isImporting = isImporting,
+                        onSeekConsumed = { seekRequestMs = null },
+                        onPositionChanged = { ms -> sourcePositionMs = ms },
+                        onPickGallery = {
+                            galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        },
+                        onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                        onError = onNotice,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    // Draggable facecam bubble
+                    // Draggable live facecam bubble
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(14.dp)
                             .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
-                            .size(width = 112.dp, height = 148.dp)
+                            .size(width = 116.dp, height = 154.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .border(2.5.dp, LuminousTeal, RoundedCornerShape(16.dp))
+                            .border(
+                                2.5.dp,
+                                if (isRecording) LivePulseRed else LuminousTeal,
+                                RoundedCornerShape(16.dp),
+                            )
                             .pointerInput(Unit) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
@@ -252,6 +483,7 @@ fun ReactScreen(
                             useFrontCamera = useFrontCamera,
                             cameraError = cameraError,
                             onCameraError = { cameraError = it },
+                            onVideoCaptureReady = { vc -> videoCaptureRef = vc },
                             onRequestPermission = {
                                 permissionLauncher.launch(
                                     arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -264,9 +496,21 @@ fun ReactScreen(
                 ReactLayout.SPLIT_VERTICAL -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            FrameCutPosterImage(
-                                project = sourcePreviewProject,
-                                contentDescription = "Source clip",
+                            ReactSourceStage(
+                                clips = reactClips,
+                                isPlaying = isVideoPlaying,
+                                volume = sourceVolume,
+                                muted = sourceMuted,
+                                seekRequestMs = seekRequestMs,
+                                restartSignal = restartSignal,
+                                isImporting = isImporting,
+                                onSeekConsumed = { seekRequestMs = null },
+                                onPositionChanged = { ms -> sourcePositionMs = ms },
+                                onPickGallery = {
+                                    galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                },
+                                onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                                onError = onNotice,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -274,7 +518,7 @@ fun ReactScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(2.dp)
-                                .background(ElectricCoral)
+                                .background(if (isRecording) LivePulseRed else ElectricCoral)
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             ReactorCameraTile(
@@ -282,6 +526,7 @@ fun ReactScreen(
                                 useFrontCamera = useFrontCamera,
                                 cameraError = cameraError,
                                 onCameraError = { cameraError = it },
+                                onVideoCaptureReady = { vc -> videoCaptureRef = vc },
                                 onRequestPermission = {
                                     permissionLauncher.launch(
                                         arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -295,9 +540,21 @@ fun ReactScreen(
                 ReactLayout.SPLIT_HORIZONTAL -> {
                     Row(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            FrameCutPosterImage(
-                                project = sourcePreviewProject,
-                                contentDescription = "Source clip",
+                            ReactSourceStage(
+                                clips = reactClips,
+                                isPlaying = isVideoPlaying,
+                                volume = sourceVolume,
+                                muted = sourceMuted,
+                                seekRequestMs = seekRequestMs,
+                                restartSignal = restartSignal,
+                                isImporting = isImporting,
+                                onSeekConsumed = { seekRequestMs = null },
+                                onPositionChanged = { ms -> sourcePositionMs = ms },
+                                onPickGallery = {
+                                    galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                },
+                                onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                                onError = onNotice,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -305,7 +562,7 @@ fun ReactScreen(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .width(2.dp)
-                                .background(LuminousTeal)
+                                .background(if (isRecording) LivePulseRed else LuminousTeal)
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             ReactorCameraTile(
@@ -313,6 +570,7 @@ fun ReactScreen(
                                 useFrontCamera = useFrontCamera,
                                 cameraError = cameraError,
                                 onCameraError = { cameraError = it },
+                                onVideoCaptureReady = { vc -> videoCaptureRef = vc },
                                 onRequestPermission = {
                                     permissionLauncher.launch(
                                         arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -321,6 +579,23 @@ fun ReactScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Countdown Overlay (3-2-1)
+            if (countdownSec > 0) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(StudioVoid.copy(alpha = 0.55f)),
+                ) {
+                    Text(
+                        text = "$countdownSec",
+                        style = MaterialTheme.typography.displayLarge,
+                        color = ElectricCoral,
+                        fontWeight = FontWeight.Black,
+                    )
                 }
             }
 
@@ -347,30 +622,117 @@ fun ReactScreen(
                     )
                 }
             }
+        }
 
-            // Top-left source badge
-            Surface(
-                color = StudioVoid.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(8.dp),
+        // Source video play-along scrubber & quick controls (when a video is loaded)
+        if (reactClips.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
             ) {
-                Text(
-                    text = sourcePreviewProject.title,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                IconButton(
+                    onClick = { isVideoPlaying = !isVideoPlaying },
+                    modifier = Modifier.testTag("react_play_pause_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isVideoPlaying) "Pause video" else "Play video",
+                        tint = LuminousTeal,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        restartSignal++
+                        sourcePositionMs = 0L
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay,
+                        contentDescription = "Restart video",
+                        tint = TextSecondary,
+                    )
+                }
+                Slider(
+                    value = (sourcePositionMs.toFloat() / pickedDurationMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac ->
+                        val target = (frac * pickedDurationMs).toLong()
+                        sourcePositionMs = target
+                        seekRequestMs = target
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = ElectricCoral,
+                        activeTrackColor = ElectricCoral,
+                    ),
+                    modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { sourceMuted = !sourceMuted }) {
+                    Icon(
+                        imageVector = if (sourceMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                        contentDescription = if (sourceMuted) "Unmute source video" else "Mute source video",
+                        tint = if (sourceMuted) ElectricCoral else TextSecondary,
+                    )
+                }
+            }
+        }
+
+        // Reaction Saved Banner (ready to combine in Editor)
+        if (lastRecordedFileUri != null && !isRecording) {
+            Surface(
+                color = LuminousTeal.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .border(1.dp, LuminousTeal, RoundedCornerShape(12.dp)),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = LuminousTeal, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Facecam captured (${MediaUtils.formatTimecode(lastRecordedDurationMs).take(5)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onSaveReactionToEditor(
+                                "React: ${loadedTitle ?: "Clip"}",
+                                pickedUri ?: lastRecordedFileUri,
+                                if (pickedUri != null) pickedDurationMs else lastRecordedDurationMs.coerceAtLeast(3000L),
+                                if (pickedUri != null) lastRecordedFileUri else null,
+                                if (layoutMode == ReactLayout.BUBBLE_PIP) "circle" else "rounded",
+                                pickedThumbPath,
+                                pickedAspect,
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
+                        modifier = Modifier.testTag("react_open_editor_button"),
+                    ) {
+                        Text("Edit Together", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
 
         // Reaction Controls Deck
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             // Layout switcher
             Row(
@@ -400,7 +762,7 @@ fun ReactScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selected) LuminousTeal else TextSecondary,
                             fontWeight = FontWeight.SemiBold,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -409,7 +771,7 @@ fun ReactScreen(
 
             // Pop Reaction Stickers row
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
@@ -423,7 +785,7 @@ fun ReactScreen(
                             .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(999.dp))
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { activeSticker = tag }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
                         Text(
                             text = tag,
@@ -456,33 +818,55 @@ fun ReactScreen(
                     )
                 }
 
+                IconButton(
+                    onClick = {
+                        useCountdown = !useCountdown
+                        onNotice(if (useCountdown) "3-2-1 Countdown ON" else "Instant Record (no countdown)")
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (useCountdown) AmberGold.copy(alpha = 0.2f) else StudioSurfaceRaised)
+                        .testTag("react_countdown_toggle"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "Toggle 3 second countdown",
+                        tint = if (useCountdown) AmberGold else TextSecondary,
+                    )
+                }
+
                 // Big Record Reaction Button
                 Surface(
                     shape = CircleShape,
                     color = if (isRecording) LivePulseRed else ElectricCoral,
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(66.dp)
                         .border(3.dp, TextPrimary.copy(alpha = 0.85f), CircleShape)
                         .clip(CircleShape)
                         .clickable {
-                            if (!hasCameraPermission && !isRecording) {
+                            if (countdownSec > 0) {
+                                countdownSec = 0
+                                return@clickable
+                            }
+                            if (isRecording) {
+                                stopRealRecording()
+                            } else if (!hasCameraPermission || !hasAudioPermission) {
+                                pendingAutoRecord = true
                                 permissionLauncher.launch(
                                     arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
                                 )
-                            }
-                            if (isRecording) {
-                                isRecording = false
-                                onNotice("Reaction captured (${MediaUtils.formatTimecode(recordedMs).take(5)}). Tap Save to edit.")
+                            } else if (useCountdown) {
+                                countdownSec = 3
                             } else {
-                                recordedMs = 0L
-                                isRecording = true
+                                startRealRecording()
                             }
                         }
                         .testTag("react_record_button"),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+                            imageVector = if (isRecording || countdownSec > 0) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
                             contentDescription = if (isRecording) "Stop reaction" else "Record reaction",
                             tint = Color.White,
                             modifier = Modifier.size(30.dp),
@@ -507,13 +891,15 @@ fun ReactScreen(
 
                 IconButton(
                     onClick = {
-                        scope.launch {
-                            onSaveReactionToEditor(
-                                "React: ${sourcePreviewProject.title}",
-                                pickedUri,
-                                recordedMs.coerceAtLeast(12000L),
-                            )
-                        }
+                        onSaveReactionToEditor(
+                            "React: ${loadedTitle ?: "Clip"}",
+                            pickedUri ?: lastRecordedFileUri,
+                            if (pickedUri != null) pickedDurationMs else recordedMs.coerceAtLeast(10000L),
+                            if (pickedUri != null) lastRecordedFileUri else null,
+                            if (layoutMode == ReactLayout.BUBBLE_PIP) "circle" else "rounded",
+                            pickedThumbPath,
+                            pickedAspect,
+                        )
                     },
                     modifier = Modifier
                         .size(48.dp)
@@ -533,16 +919,113 @@ fun ReactScreen(
 }
 
 @Composable
+private fun ReactSourceStage(
+    clips: List<TimelineClip>,
+    isPlaying: Boolean,
+    volume: Float,
+    muted: Boolean,
+    seekRequestMs: Long?,
+    restartSignal: Int,
+    isImporting: Boolean,
+    onSeekConsumed: () -> Unit,
+    onPositionChanged: (Long) -> Unit,
+    onPickGallery: () -> Unit,
+    onPickFiles: () -> Unit,
+    onError: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when {
+        isImporting -> {
+            Box(contentAlignment = Alignment.Center, modifier = modifier.background(Color(0xFF0A0F18))) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = LuminousTeal)
+                    Text("Importing video...", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                }
+            }
+        }
+        clips.isNotEmpty() -> {
+            RealVideoPlayerSurface(
+                clips = clips,
+                isPlaying = isPlaying,
+                playbackSpeed = 1f,
+                speedCurveId = "normal",
+                volume = volume,
+                muted = muted,
+                seekRequestMs = seekRequestMs,
+                onSeekConsumed = onSeekConsumed,
+                onPositionChanged = { ms, _ -> onPositionChanged(ms) },
+                onError = onError,
+                restartSignal = restartSignal,
+                modifier = modifier,
+            )
+        }
+        else -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = modifier
+                    .background(Color(0xFF0B1019))
+                    .padding(20.dp),
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.UploadFile,
+                        contentDescription = null,
+                        tint = LuminousTeal,
+                        modifier = Modifier.size(40.dp),
+                    )
+                    Text(
+                        text = "Upload a Downloaded Video",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Pick any clip from your Gallery or Downloads folder, then hit Record to react live while it plays.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onPickGallery,
+                            colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
+                            modifier = Modifier.testTag("react_empty_gallery_button"),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Gallery")
+                        }
+                        OutlinedButton(
+                            onClick = onPickFiles,
+                            modifier = Modifier.testTag("react_empty_files_button"),
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = AmberGold)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Downloads", color = AmberGold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReactorCameraTile(
     hasPermission: Boolean,
     useFrontCamera: Boolean,
     cameraError: String?,
     onCameraError: (String) -> Unit,
+    onVideoCaptureReady: (VideoCapture<Recorder>?) -> Unit,
     onRequestPermission: () -> Unit,
 ) {
     if (hasPermission && cameraError == null) {
-        CameraPreviewSurface(
+        ReactCameraRecorderSurface(
             useFrontCamera = useFrontCamera,
+            onVideoCaptureReady = onVideoCaptureReady,
             onCameraError = onCameraError,
             modifier = Modifier.fillMaxSize(),
         )
@@ -566,6 +1049,7 @@ private fun ReactorCameraTile(
                     text = cameraError ?: "Facecam",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
+                    textAlign = TextAlign.Center,
                 )
                 if (!hasPermission) {
                     Spacer(modifier = Modifier.height(6.dp))

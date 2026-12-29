@@ -463,23 +463,51 @@ fun ExportToolPanel(
     exportProgress: Float,
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
     onStartExport: () -> Unit,
+    onCancelExport: () -> Unit = {},
     onOpenPublish: (PublishPlatform) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("EXPORT & 4K AI UPSCALE", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
+    val activeQuality = com.example.data.StudioCatalog.exportQualityById(project.resolution)
+    val (outW, outH) = com.example.data.VideoExportEngine.resolveOutputDimensions(project.aspectRatio, activeQuality.id)
+    val estMb = com.example.data.VideoExportEngine.estimateExportSizeMb(project.trimmedDurationMs(), activeQuality.id, project.fps)
 
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            listOf("1080p" to "Full HD · 24 Mbps", "4K" to "Ultra HD · AI Upscale").forEach { (res, sub) ->
-                val selected = project.resolution == res
-                val accent = if (res == "4K") LuminousTeal else ElectricCoral
+            Text("EXPORT QUALITY", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
+            Text(
+                text = "${outW}×${outH} · ~${String.format(java.util.Locale.US, "%.1f", estMb)} MB",
+                style = MaterialTheme.typography.labelSmall,
+                color = LuminousTeal,
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            com.example.data.StudioCatalog.exportQualities.forEach { tier ->
+                val selected = activeQuality.id == tier.id
+                val accent = when (tier.id) {
+                    "4K" -> LuminousTeal
+                    "2K" -> AmberGold
+                    "1K" -> ElectricCoral
+                    else -> ElectricCoral
+                }
+                val bitrateAdj = when {
+                    project.fps >= 60L -> (tier.bitrateMbps * 1.25).toInt()
+                    project.fps <= 24L -> (tier.bitrateMbps * 0.9).toInt()
+                    else -> tier.bitrateMbps
+                }
                 Surface(
                     color = if (selected) accent.copy(alpha = 0.16f) else StudioSurfaceRaised,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .width(104.dp)
                         .border(
                             1.5.dp,
                             if (selected) accent else StudioSurfaceBorder,
@@ -488,18 +516,34 @@ fun ExportToolPanel(
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             onUpdate {
-                                it.copy(resolution = res, upscaleEnabled = (res == "4K"))
+                                it.copy(
+                                    resolution = tier.id,
+                                    upscaleEnabled = (tier.id == "4K" || tier.id == "2K"),
+                                )
                             }
                         }
-                        .testTag("export_res_${res.lowercase()}"),
+                        .testTag("export_res_${tier.id.lowercase()}"),
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
-                            text = res,
-                            style = MaterialTheme.typography.titleLarge,
+                            text = tier.label,
+                            style = MaterialTheme.typography.titleMedium,
                             color = if (selected) accent else TextPrimary,
                         )
-                        Text(sub, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(
+                            text = "${bitrateAdj} Mbps",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) TextPrimary else TextSecondary,
+                        )
+                        Text(
+                            text = tier.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -512,12 +556,12 @@ fun ExportToolPanel(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Detail Enhancement (4K Super-Res)",
+                    "Detail Enhancement (2K/4K Super-Res)",
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                 )
                 Text(
-                    "Sharpens edges & denoises low-light frames before encode.",
+                    "Sharpens edges & boosts clarity for high-resolution exports.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -528,7 +572,7 @@ fun ExportToolPanel(
                     onUpdate {
                         it.copy(
                             upscaleEnabled = enabled,
-                            resolution = if (enabled) "4K" else it.resolution,
+                            resolution = if (enabled && it.resolution !in setOf("2K", "4K")) "4K" else it.resolution,
                         )
                     }
                 },
@@ -556,28 +600,43 @@ fun ExportToolPanel(
                         .clip(RoundedCornerShape(4.dp)),
                 )
                 Text(
-                    text = "Rendering ${project.resolution} ${project.fps}fps (${(exportProgress * 100).toInt()}%)...",
+                    text = "Rendering ${activeQuality.label} (${outW}×${outH}) · ${project.fps}fps (${(exportProgress * 100).toInt()}%)...",
                     style = MaterialTheme.typography.labelSmall,
                     color = LuminousTeal,
                 )
             }
         }
 
-        Button(
-            onClick = onStartExport,
-            enabled = !isExporting,
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricCoral),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("export_render_button"),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Icon(Icons.Rounded.Hd, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = if (project.resolution == "4K") "Export 4K Upscaled Master" else "Export 1080p Full HD",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            Button(
+                onClick = onStartExport,
+                enabled = !isExporting,
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCoral),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_render_button"),
+            ) {
+                Icon(Icons.Rounded.Hd, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Export ${activeQuality.label} MP4",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+            if (isExporting) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onCancelExport,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("export_cancel_button"),
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.titleSmall)
+                }
+            }
         }
 
         Text("DIRECT PUBLISH", style = MaterialTheme.typography.labelSmall, color = TextSecondary)

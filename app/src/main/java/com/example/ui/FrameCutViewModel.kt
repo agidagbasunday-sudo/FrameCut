@@ -18,6 +18,8 @@ import com.example.data.UiState
 import com.example.data.VideoProject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +96,8 @@ class FrameCutViewModel(
     private val _insightsState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
     val insightsState: StateFlow<AiTaskState<String>> = _insightsState.asStateFlow()
 
+    private var autoSaveJob: Job? = null
+
     fun selectProject(project: VideoProject) {
         _selectedProject.value = project
         _transcriptState.value = AiTaskState.Idle
@@ -102,7 +106,15 @@ class FrameCutViewModel(
 
     fun updateDraft(transform: (VideoProject) -> VideoProject) {
         val current = _selectedProject.value ?: return
-        _selectedProject.value = transform(current)
+        val updated = transform(current)
+        _selectedProject.value = updated
+        if (updated.id.isNotBlank()) {
+            autoSaveJob?.cancel()
+            autoSaveJob = viewModelScope.launch {
+                delay(450L)
+                localStore.updateProject(updated)
+            }
+        }
     }
 
     fun clearBanner() {
@@ -137,26 +149,51 @@ class FrameCutViewModel(
         durationMs: Long,
         aspectRatio: String,
         reactionProject: Boolean = false,
+        thumbnailPath: String? = null,
+        isUserImported: Boolean = !sourceUri.isNullOrBlank(),
+        overlayUri: String? = null,
+        overlayMask: String = "rounded",
         onCreated: (VideoProject) -> Unit = {},
     ) {
         viewModelScope.launch {
             _isSyncing.value = true
+            val initialClips = if (!sourceUri.isNullOrBlank()) {
+                listOf(
+                    com.example.data.TimelineClip(
+                        id = "clip_${System.currentTimeMillis()}_0",
+                        sourceUri = sourceUri,
+                        title = title,
+                        thumbnailPath = thumbnailPath,
+                        sourceDurationMs = durationMs.coerceAtLeast(300L),
+                        inMs = 0L,
+                        outMs = durationMs.coerceAtLeast(300L),
+                    )
+                )
+            } else emptyList()
             val draft = VideoProject(
                 title = title,
                 sourceUri = sourceUri,
                 thumbnailKey = thumbnailKey,
+                thumbnailPath = thumbnailPath,
                 durationMs = durationMs,
                 trimStartMs = 0L,
                 trimEndMs = durationMs,
                 aspectRatio = aspectRatio,
-                filterId = if (reactionProject) "vivid_pop" else "cine_teal",
+                filterId = "original",
                 transitionId = if (reactionProject) "cut" else "crossfade",
                 resolution = "1080p",
                 upscaleEnabled = false,
                 fps = 60L,
                 status = ProjectStatus.DRAFT.name,
                 reactionProject = reactionProject,
-                clipCount = if (reactionProject) 2L else 1L,
+                clipCount = initialClips.size.coerceAtLeast(1).toLong(),
+                clips = initialClips,
+                overlayUri = overlayUri,
+                overlayMask = overlayMask,
+                overlayScale = if (reactionProject) 0.56 else 0.42,
+                overlayX = 0.72,
+                overlayY = 0.28,
+                isUserImported = isUserImported,
             )
             val result = localStore.createProject(draft)
             _isSyncing.value = false
@@ -179,13 +216,21 @@ class FrameCutViewModel(
         viewModelScope.launch {
             _isSyncing.value = true
             val saved = if (targetProject != null && targetProject.id.isNotBlank()) {
-                val updated = targetProject.copy(sourceUri = cutoutUri, status = ProjectStatus.SYNCED.name)
+                val updated = targetProject.copy(
+                    sourceUri = cutoutUri,
+                    clips = emptyList(),
+                    thumbnailPath = null,
+                    isUserImported = true,
+                    status = ProjectStatus.SYNCED.name,
+                )
                 localStore.updateProject(updated).map { updated }
             } else {
                 val fresh = VideoProject(
                     title = title.ifBlank { "BG Removed Cutout" },
                     sourceUri = cutoutUri,
                     thumbnailKey = "creator_desk",
+                    thumbnailPath = null,
+                    isUserImported = true,
                     durationMs = 15000L,
                     trimStartMs = 0L,
                     trimEndMs = 15000L,

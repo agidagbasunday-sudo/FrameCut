@@ -62,6 +62,7 @@ import com.example.ui.theme.StudioSurfaceRaised
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -380,12 +381,23 @@ fun OverlayPipToolPanel(
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
     onNotice: (String) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onUpdate { it.copy(overlayUri = uri.toString()) }
-            onNotice("Added PiP overlay. Drag it on the preview monitor.")
+            scope.launch {
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val fallbackExt = if (mime.startsWith("video/", ignoreCase = true)) "mp4" else "jpg"
+                val res = com.example.data.MediaImporter.importAsset(context, uri, "pip", fallbackExt)
+                res.onSuccess { info ->
+                    onUpdate { it.copy(overlayUri = info.localUri) }
+                    onNotice("Added PiP overlay (${info.displayName}). Drag it on the preview.")
+                }.onFailure { err ->
+                    onNotice(err.localizedMessage ?: "Could not import overlay media.")
+                }
+            }
         }
     }
 

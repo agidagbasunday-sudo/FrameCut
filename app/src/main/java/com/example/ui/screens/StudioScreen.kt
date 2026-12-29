@@ -100,7 +100,7 @@ fun StudioScreen(
     onOpenReact: () -> Unit,
     onOpenBgRemover: () -> Unit,
     onLoadStarterPack: () -> Unit,
-    onCreateProject: (title: String, sourceUri: String?, thumbnailKey: String, durationMs: Long, aspect: String) -> Unit,
+    onCreateProject: (title: String, sourceUri: String?, thumbnailKey: String, durationMs: Long, aspect: String, thumbnailPath: String?) -> Unit,
     onBackupNow: (VideoProject) -> Unit,
     onDeleteProject: (String) -> Unit,
 ) {
@@ -108,27 +108,30 @@ fun StudioScreen(
     val scope = rememberCoroutineScope()
     var activeFilter by remember { mutableStateOf("All") }
     var showNewDialog by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf<String?>(null) }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
             scope.launch {
-                val durationMs = MediaUtils.extractVideoDurationMs(context, uri)
-                onCreateProject(
-                    "Imported Clip",
-                    uri.toString(),
-                    "neon_city",
-                    durationMs,
-                    "9:16",
-                )
+                isImporting = true
+                importError = null
+                val imported = com.example.data.MediaImporter.importVideo(context, uri)
+                isImporting = false
+                imported.onSuccess { info ->
+                    onCreateProject(
+                        info.title,
+                        info.localUri,
+                        "",
+                        info.durationMs,
+                        info.aspectRatio,
+                        info.thumbnailPath,
+                    )
+                }.onFailure { err ->
+                    importError = err.localizedMessage ?: "Could not import the selected video."
+                }
             }
         }
     }
@@ -163,19 +166,41 @@ fun StudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "FRAMECUT STUDIO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LuminousTeal,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(R.drawable.img_framecut_icon),
+                            contentDescription = stringResource(R.string.cd_app_logo),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(10.dp)),
                         )
-                        Text(
-                            text = "Your Studio",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "FRAMECUT STUDIO",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuminousTeal,
+                            )
+                            Text(
+                                text = "Your Studio",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "build by Sunnypraise",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     StatusPill(
                         label = if (isSyncing) "SAVING" else "FREE STUDIO",
@@ -307,13 +332,15 @@ fun StudioScreen(
                 ) {
                     QuickActionTile(
                         icon = Icons.Rounded.UploadFile,
-                        title = "Import Video",
-                        subtitle = "Photo Picker",
+                        title = if (isImporting) "Importing..." else "Import Video",
+                        subtitle = if (isImporting) "Saving to studio" else "From gallery",
                         accent = LuminousTeal,
                         onClick = {
-                            videoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
+                            if (!isImporting) {
+                                videoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -329,6 +356,45 @@ fun StudioScreen(
                             .weight(1f)
                             .testTag("new_project_button"),
                     )
+                }
+                if (isImporting || importError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        color = StudioSurfaceRaised,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (importError != null) MaterialTheme.colorScheme.error else LuminousTeal,
+                                RoundedCornerShape(10.dp),
+                            ),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(12.dp),
+                        ) {
+                            if (isImporting) {
+                                CircularProgressIndicator(
+                                    color = LuminousTeal,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Copying video into FrameCut studio & generating thumbnail...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LuminousTeal,
+                                )
+                            } else {
+                                Text(
+                                    text = importError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -485,7 +551,7 @@ fun StudioScreen(
             onDismiss = { showNewDialog = false },
             onCreate = { title, key, aspect ->
                 showNewDialog = false
-                onCreateProject(title, null, key, 20000L, aspect)
+                onCreateProject(title, null, key, 20000L, aspect, null)
             },
         )
     }

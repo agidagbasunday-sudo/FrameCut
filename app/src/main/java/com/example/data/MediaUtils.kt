@@ -132,8 +132,23 @@ object MediaUtils {
         val parsedUri = sourceUri?.takeIf { it.isNotBlank() }?.let {
             try { Uri.parse(it) } catch (_: Exception) { null }
         }
-        // Only attach content:// URIs in EXTRA_STREAM to avoid FileUriExposedException on Android 7.0+
-        val shareableUri = parsedUri?.takeIf { it.scheme.equals("content", ignoreCase = true) }
+        val shareableUri = when {
+            parsedUri == null -> null
+            parsedUri.scheme.equals("content", ignoreCase = true) -> parsedUri
+            parsedUri.scheme.equals("file", ignoreCase = true) -> {
+                parsedUri.path?.let { path ->
+                    val f = java.io.File(path)
+                    if (f.exists()) {
+                        try {
+                            MediaImporter.fileProviderUri(context, f)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else null
+                }
+            }
+            else -> null
+        }
 
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             if (shareableUri != null) {
@@ -142,7 +157,7 @@ object MediaUtils {
                 } catch (_: Exception) {
                     null
                 }
-                type = detectedMime ?: if (isImageUri(context, shareableUri)) "image/*" else "video/*"
+                type = detectedMime ?: if (isImageUri(context, shareableUri)) "image/*" else "video/mp4"
                 putExtra(Intent.EXTRA_STREAM, shareableUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } else {

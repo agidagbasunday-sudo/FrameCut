@@ -52,6 +52,8 @@ data class TransitionPreset(
     val id: String,
     val label: String,
     val shortDescription: String,
+    val category: String = "Dissolve",
+    val defaultDurationMs: Long = 500L,
 )
 
 @Immutable
@@ -75,28 +77,79 @@ data class AiCaptionResult(
     val hashtags: List<String>,
 )
 
+@Immutable
+data class ExportQualityPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val shortEdgePx: Int,
+    val bitrateMbps: Int,
+    val badgeTag: String,
+)
+
 object StudioCatalog {
+    val exportQualities = listOf(
+        ExportQualityPreset("720p", "720p", "HD · Fast share", 720, 8, "HD"),
+        ExportQualityPreset("1080p", "1080p", "Full HD · Crisp", 1080, 16, "FHD"),
+        ExportQualityPreset("1K", "1K", "Studio 1K · High", 1080, 24, "1K"),
+        ExportQualityPreset("2K", "2K", "Quad HD · Pro", 1440, 36, "2K"),
+        ExportQualityPreset("4K", "4K", "Ultra HD · Master", 2160, 55, "4K"),
+    )
+
+    val allowedResolutions = exportQualities.map { it.id }.toSet()
+
+    fun exportQualityById(id: String): ExportQualityPreset =
+        exportQualities.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: exportQualities[1]
+
     val filters = listOf(
         FilterPreset("original", "Original", 0f, 1.0f, 1.0f),
         FilterPreset("cine_teal", "Cine Teal", -0.02f, 1.18f, 1.12f, 0x2200E5C4L),
+        FilterPreset("teal_orange", "Teal+Orange", 0.01f, 1.24f, 1.26f, 0x24FF7B2AL),
         FilterPreset("neon_cyber", "Cyber", 0.04f, 1.28f, 1.42f, 0x24FF3B7FL),
         FilterPreset("golden_hour", "Golden", 0.06f, 1.12f, 1.28f, 0x28FFB547L),
+        FilterPreset("vintage_90s", "90s Film", 0.03f, 0.94f, 0.82f, 0x28C49A6CL),
+        FilterPreset("moody_dark", "Moody", -0.10f, 1.32f, 0.78f, 0x22101828L),
+        FilterPreset("dreamy_peach", "Peach", 0.07f, 1.04f, 1.16f, 0x24FF9E80L),
         FilterPreset("noir_bw", "Noir", -0.04f, 1.38f, 0.0f),
         FilterPreset("kodak_warm", "Kodak", 0.03f, 1.08f, 1.18f, 0x1EFF8844L),
         FilterPreset("arctic_cool", "Arctic", 0.05f, 1.14f, 0.88f, 0x2244BBFFL),
         FilterPreset("vivid_pop", "Vivid", 0.02f, 1.22f, 1.55f),
+        FilterPreset("matte_fade", "Matte", 0.05f, 0.86f, 0.86f, 0x18FFFFFFL),
+        FilterPreset("emerald", "Emerald", -0.02f, 1.16f, 1.15f, 0x2410B981L),
+        FilterPreset("sepia_gold", "Sepia", 0.01f, 1.08f, 0.42f, 0x33D99B4EL),
+        FilterPreset("hdr_crisp", "HDR Crisp", 0.03f, 1.36f, 1.34f),
     )
 
     val transitions = listOf(
-        TransitionPreset("cut", "Cut", "Hard instant cut"),
-        TransitionPreset("crossfade", "Crossfade", "Smooth opacity blend"),
-        TransitionPreset("whip_zoom", "Whip Zoom", "Punchy motion scale"),
-        TransitionPreset("slide_left", "Slide", "Kinetic directional swipe"),
-        TransitionPreset("film_flash", "Flash", "Warm exposure burst"),
-        TransitionPreset("glitch", "Glitch", "Chromatic frame split"),
+        // Basic / Dissolve
+        TransitionPreset("cut", "Cut", "Instant hard cut", "Dissolve", 0L),
+        TransitionPreset("crossfade", "Dissolve", "Smooth opacity crossfade", "Dissolve", 600L),
+        TransitionPreset("black_fade", "Fade Black", "Dip through cinema black", "Dissolve", 700L),
+        TransitionPreset("white_fade", "Fade White", "Bright exposure dissolve", "Dissolve", 600L),
+        TransitionPreset("blur_dip", "Blur Dissolve", "Soft defocus blend", "Dissolve", 650L),
+        TransitionPreset("film_flash", "Flash", "Warm exposure burst", "Dissolve", 450L),
+        // Wipe & Push
+        TransitionPreset("wipe_left", "Wipe Left", "Clean horizontal edge wipe", "Wipe", 550L),
+        TransitionPreset("wipe_right", "Wipe Right", "Reverse horizontal wipe", "Wipe", 550L),
+        TransitionPreset("wipe_up", "Wipe Up", "Vertical rising curtain", "Wipe", 550L),
+        TransitionPreset("wipe_down", "Wipe Down", "Vertical falling curtain", "Wipe", 550L),
+        TransitionPreset("wipe_radial", "Iris Wipe", "Circular expanding reveal", "Wipe", 650L),
+        TransitionPreset("wipe_diagonal", "Diag Wipe", "Slanted cinema slash", "Wipe", 550L),
+        TransitionPreset("slide_left", "Push Left", "Directional slide push", "Wipe", 500L),
+        TransitionPreset("slide_right", "Push Right", "Reverse slide push", "Wipe", 500L),
+        // Zoom
+        TransitionPreset("whip_zoom", "Zoom In", "Punchy forward zoom", "Zoom", 450L),
+        TransitionPreset("zoom_out", "Zoom Out", "Smooth pull-back reveal", "Zoom", 500L),
+        TransitionPreset("zoom_blur", "Zoom Blur", "Radial motion blur pulse", "Zoom", 550L),
+        TransitionPreset("zoom_rotate", "Zoom Twist", "Scale & subtle twist snap", "Zoom", 500L),
+        TransitionPreset("zoom_bounce", "Pop Zoom", "Elastic overshoot zoom", "Zoom", 550L),
+        // Cinema FX
+        TransitionPreset("spin_in", "Spin", "Kinetic snap rotation", "Cinema", 500L),
+        TransitionPreset("glitch", "Glitch", "Chromatic RGB split", "Cinema", 400L),
+        TransitionPreset("shake_cut", "Shake", "Beat-drop camera shake", "Cinema", 420L),
     )
 
-    val reactionStickers = listOf("FIRE", "OMG", "10/10", "NO WAY", "W CLIP", "WILD")
+    val reactionStickers = listOf("FIRE", "OMG", "10/10", "NO WAY", "W CLIP", "WILD", "DEAD", "HYPE")
 
     @DrawableRes
     fun drawableForKey(key: String): Int = when (key) {
@@ -180,13 +233,63 @@ data class VideoProject(
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val stickerOverlays: List<StickerOverlayItem> = emptyList(),
     val keyframes: List<KeyframePoint> = emptyList(),
+    // Real Media & Multi-Clip Timeline
+    val clips: List<TimelineClip> = emptyList(),
+    val thumbnailPath: String? = null,
+    val exportedVideoUri: String? = null,
+    val exportedVideoPath: String? = null,
+    val isUserImported: Boolean = false,
+    // Chroma Key (Green Screen)
+    val chromaKeyEnabled: Boolean = false,
+    val chromaKeyColorHex: Long = 0xFF00B140L,
+    val chromaKeyIntensity: Double = 0.28,
+    val chromaKeySmoothness: Double = 0.14,
+    val chromaKeySpill: Double = 0.55,
+    val chromaKeyBgId: String = "studio_dark",
+    val chromaKeyBgUri: String? = null,
+    // Multi-Band Audio EQ & Noise Reduction
+    val eqPresetId: String = "flat",
+    val eqBandsDb: List<Double> = listOf(0.0, 0.0, 0.0, 0.0, 0.0),
+    val noiseReductionEnabled: Boolean = false,
+    val noiseReductionStrength: Double = 0.55,
+    val noiseHighPassEnabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     fun safeStatus(): ProjectStatus =
         enumValues<ProjectStatus>().firstOrNull { it.name == status } ?: ProjectStatus.DRAFT
 
-    fun trimmedDurationMs(): Long = (trimEndMs - trimStartMs).coerceAtLeast(1000L)
+    fun hasRealVideo(): Boolean =
+        clips.any { it.sourceUri.isNotBlank() } || !sourceUri.isNullOrBlank()
+
+    fun resolvedClips(): List<TimelineClip> {
+        if (clips.isNotEmpty()) return clips
+        val src = sourceUri?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val safeDur = durationMs.coerceAtLeast(300L)
+        val safeIn = trimStartMs.coerceIn(0L, (safeDur - 200L).coerceAtLeast(0L))
+        val safeOut = trimEndMs.coerceIn((safeIn + 200L).coerceAtMost(safeDur), safeDur)
+        return listOf(
+            TimelineClip(
+                id = "clip_${id.ifBlank { "main" }}_0",
+                sourceUri = src,
+                title = title,
+                thumbnailPath = thumbnailPath,
+                sourceDurationMs = safeDur,
+                inMs = safeIn,
+                outMs = safeOut,
+                speed = playbackSpeed.coerceIn(0.25, 4.0),
+                volume = if (muteOriginalAudio) 0.0 else audioVolume.coerceIn(0.0, 2.0),
+                muted = muteOriginalAudio,
+            )
+        )
+    }
+
+    fun trimmedDurationMs(): Long {
+        if (clips.isNotEmpty()) {
+            return clips.sumOf { it.trimmedDurationMs() }.coerceAtLeast(300L)
+        }
+        return (trimEndMs - trimStartMs).coerceAtLeast(1000L)
+    }
 }
 
 @Keep

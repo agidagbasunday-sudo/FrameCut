@@ -38,6 +38,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +63,7 @@ import com.example.ui.theme.StudioSurfaceRaised
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -67,10 +71,270 @@ import java.util.UUID
 fun EffectsToolPanel(
     project: VideoProject,
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+    onNotice: (String) -> Unit = {},
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("VIDEO EFFECTS (VFX)", style = MaterialTheme.typography.labelSmall, color = ElectricCoral)
-        EditorCatalog.effects.chunked(3).forEach { row ->
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val bgPhotoPicker = rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = com.example.data.MediaImporter.importAsset(context, uri, "ckbg", "jpg")
+                res.onSuccess { info ->
+                    onUpdate {
+                        it.copy(
+                            chromaKeyEnabled = true,
+                            chromaKeyBgUri = info.localUri,
+                        )
+                    }
+                    onNotice("Chroma Key background set: ${info.displayName}")
+                }.onFailure { err ->
+                    onNotice(err.localizedMessage ?: "Unable to import background photo.")
+                }
+            }
+        }
+    }
+
+    var selectedCategory by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf("All")
+    }
+    val visibleEffects = androidx.compose.runtime.remember(selectedCategory) {
+        if (selectedCategory == "All") EditorCatalog.effects
+        else EditorCatalog.effects.filter { it.id == "none" || it.category == selectedCategory }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Chroma Key (Green Screen) Studio Card
+        Surface(
+            color = if (project.chromaKeyEnabled) Color(0xFF0A241A) else StudioSurfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (project.chromaKeyEnabled) Color(0xFF00D26A) else StudioSurfaceBorder,
+                    RoundedCornerShape(12.dp),
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "CHROMA KEY (GREEN SCREEN)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF00E676),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (project.chromaKeyEnabled) "Live GPU keying active" else "Remove green, blue, or solid backgrounds",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = project.chromaKeyEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate { it.copy(chromaKeyEnabled = enabled) }
+                            if (enabled) onNotice("Chroma Key ON — pick screen color & tune sliders.")
+                        },
+                        modifier = Modifier.testTag("chroma_key_toggle"),
+                    )
+                }
+
+                if (project.chromaKeyEnabled) {
+                    // Key Color Swatches
+                    Text("Screen Color to Remove", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorCatalog.chromaKeyColors.forEach { preset ->
+                            val selected = project.chromaKeyColorHex == preset.colorHex
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(Color(preset.colorHex))
+                                        .border(
+                                            if (selected) 2.5.dp else 1.dp,
+                                            if (selected) ElectricCoral else Color.White.copy(alpha = 0.45f),
+                                            androidx.compose.foundation.shape.CircleShape,
+                                        )
+                                        .clickable {
+                                            onUpdate { it.copy(chromaKeyColorHex = preset.colorHex) }
+                                        }
+                                        .testTag("chroma_color_${preset.id}"),
+                                )
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) TextPrimary else TextSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    // Precision Keying Sliders
+                    ProSliderRow(
+                        label = "Key Intensity",
+                        value = project.chromaKeyIntensity.toFloat(),
+                        valueRange = 0.02f..0.65f,
+                        valueLabel = "${((project.chromaKeyIntensity / 0.65) * 100).toInt()}%",
+                        onValueChange = { v -> onUpdate { it.copy(chromaKeyIntensity = v.toDouble()) } },
+                    )
+                    ProSliderRow(
+                        label = "Edge Smooth",
+                        value = project.chromaKeySmoothness.toFloat(),
+                        valueRange = 0.01f..0.40f,
+                        valueLabel = "${((project.chromaKeySmoothness / 0.40) * 100).toInt()}%",
+                        onValueChange = { v -> onUpdate { it.copy(chromaKeySmoothness = v.toDouble()) } },
+                    )
+                    ProSliderRow(
+                        label = "Spill Cleanup",
+                        value = project.chromaKeySpill.toFloat(),
+                        valueRange = 0f..1f,
+                        valueLabel = "${(project.chromaKeySpill * 100).toInt()}%",
+                        onValueChange = { v -> onUpdate { it.copy(chromaKeySpill = v.toDouble()) } },
+                    )
+
+                    // Replacement Background Presets + Custom Photo
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Replacement Background", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        OutlinedButton(
+                            onClick = {
+                                bgPhotoPicker.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("chroma_pick_bg_button"),
+                        ) {
+                            Text(if (project.chromaKeyBgUri.isNullOrBlank()) "Pick Photo" else "Change Photo")
+                        }
+                    }
+
+                    if (!project.chromaKeyBgUri.isNullOrBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "Custom background photo active",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LuminousTeal,
+                            )
+                            OutlinedButton(
+                                onClick = { onUpdate { it.copy(chromaKeyBgUri = null) } },
+                                modifier = Modifier.testTag("chroma_clear_bg_button"),
+                            ) {
+                                Text("Use Preset")
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        EditorCatalog.chromaKeyBackgrounds.forEach { bg ->
+                            val selected = project.chromaKeyBgUri.isNullOrBlank() && project.chromaKeyBgId == bg.id
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Brush.verticalGradient(listOf(Color(bg.topHex), Color(bg.bottomHex))))
+                                        .border(
+                                            if (selected) 2.dp else 1.dp,
+                                            if (selected) LuminousTeal else StudioSurfaceBorder,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable {
+                                            onUpdate { it.copy(chromaKeyBgId = bg.id, chromaKeyBgUri = null) }
+                                        }
+                                        .testTag("chroma_bg_${bg.id}"),
+                                )
+                                Text(
+                                    text = bg.label.take(8),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) LuminousTeal else TextSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onUpdate {
+                                it.copy(
+                                    chromaKeyColorHex = 0xFF00B140L,
+                                    chromaKeyIntensity = 0.28,
+                                    chromaKeySmoothness = 0.14,
+                                    chromaKeySpill = 0.55,
+                                    chromaKeyBgId = "studio_dark",
+                                    chromaKeyBgUri = null,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("chroma_reset_button"),
+                    ) {
+                        Text("Reset Chroma Key Defaults")
+                    }
+                }
+            }
+        }
+
+        // Standard Real-Time VFX Grid
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                "REAL-TIME VFX (${EditorCatalog.effects.size - 1})",
+                style = MaterialTheme.typography.labelSmall,
+                color = ElectricCoral,
+            )
+            if (project.effectId != "none") {
+                OutlinedButton(
+                    onClick = { onUpdate { it.copy(effectId = "none") } },
+                    modifier = Modifier.testTag("clear_effect_button"),
+                ) {
+                    Text("Clear FX")
+                }
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            EditorCatalog.effectCategories.forEach { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat) },
+                    modifier = Modifier.testTag("fx_cat_${cat.lowercase()}"),
+                )
+            }
+        }
+        visibleEffects.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { fx ->
                     val selected = project.effectId == fx.id
@@ -87,7 +351,8 @@ fun EffectsToolPanel(
                             )
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onUpdate { it.copy(effectId = fx.id) } }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .testTag("fx_tile_${fx.id}"),
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
@@ -104,6 +369,9 @@ fun EffectsToolPanel(
                             )
                         }
                     }
+                }
+                repeat(3 - row.size) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -186,26 +454,52 @@ fun AudioToolPanel(
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
     onNotice: (String) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val label = uri.lastPathSegment?.substringAfterLast('/')?.take(28) ?: "Imported Audio"
-            onUpdate { it.copy(audioTrackUri = uri.toString(), audioTrackLabel = label) }
-            onNotice("Attached audio: $label")
+            scope.launch {
+                val res = com.example.data.MediaImporter.importAsset(context, uri, "aud", "mp3")
+                res.onSuccess { info ->
+                    onUpdate {
+                        it.copy(
+                            audioTrackUri = info.localUri,
+                            audioTrackLabel = info.displayName,
+                        )
+                    }
+                    onNotice("Imported audio: ${info.displayName}")
+                }.onFailure { err ->
+                    onNotice(err.localizedMessage ?: "Could not import audio file.")
+                }
+            }
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("AUDIO, MUSIC & VOICE FX", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
-        Button(
-            onClick = { audioPicker.launch(arrayOf("audio/*")) },
-            colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
-            modifier = Modifier.fillMaxWidth().testTag("import_audio_button"),
-        ) {
-            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(project.audioTrackLabel?.let { "Track: $it" } ?: "Import Audio File")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
+                modifier = Modifier.weight(1f).testTag("import_audio_button"),
+            ) {
+                Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(project.audioTrackLabel?.let { "Track: $it" } ?: "Import Audio File", maxLines = 1)
+            }
+            if (!project.audioTrackUri.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = {
+                        onUpdate { it.copy(audioTrackUri = null, audioTrackLabel = null) }
+                        onNotice("Removed imported audio track.")
+                    },
+                    modifier = Modifier.testTag("remove_audio_button"),
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Remove audio", tint = ElectricCoral, modifier = Modifier.size(18.dp))
+                }
+            }
         }
 
         Text("Studio Sound Presets", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -217,11 +511,17 @@ fun AudioToolPanel(
                 FilterChip(
                     selected = project.audioTrackLabel == tr.label,
                     onClick = {
-                        onUpdate {
-                            it.copy(
-                                audioTrackLabel = tr.label,
-                                beatMarkersEnabled = true,
-                            )
+                        scope.launch {
+                            onNotice("Generating loop: ${tr.label}...")
+                            val wavUri = com.example.data.AudioSynthGenerator.getOrCreateTrackUri(context, tr)
+                            onUpdate {
+                                it.copy(
+                                    audioTrackUri = wavUri,
+                                    audioTrackLabel = tr.label,
+                                    beatMarkersEnabled = true,
+                                )
+                            }
+                            onNotice("Playing live loop: ${tr.label} (${tr.bpm} BPM)")
                         }
                     },
                     label = { Text("${tr.label} · ${tr.bpm}") },
@@ -273,9 +573,257 @@ fun AudioToolPanel(
             EditorCatalog.voiceEffects.forEach { fx ->
                 FilterChip(
                     selected = project.voiceEffectId == fx.id,
-                    onClick = { onUpdate { it.copy(voiceEffectId = fx.id) } },
+                    onClick = {
+                        onUpdate { it.copy(voiceEffectId = fx.id) }
+                        onNotice(
+                            if (fx.id == "original") "Voice FX cleared (Natural)."
+                            else "Voice FX active: ${fx.label}"
+                        )
+                    },
                     label = { Text(fx.label) },
                 )
+            }
+        }
+
+        // Background Noise Reduction Studio Card
+        Surface(
+            color = if (project.noiseReductionEnabled) Color(0xFF0C2229) else StudioSurfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (project.noiseReductionEnabled) LuminousTeal else StudioSurfaceBorder,
+                    RoundedCornerShape(12.dp),
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val floorDb = -(project.noiseReductionStrength * 28.0).toInt()
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "NOISE REDUCTION",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LuminousTeal,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (project.noiseReductionEnabled) {
+                                "Active · ${floorDb} dB background floor"
+                            } else {
+                                "Removes hiss, fan hum, wind & room noise"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = project.noiseReductionEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate { it.copy(noiseReductionEnabled = enabled) }
+                            if (enabled) onNotice("Noise Reduction ON — real-time cleanup active.")
+                        },
+                        modifier = Modifier.testTag("noise_reduction_toggle"),
+                    )
+                }
+
+                if (project.noiseReductionEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Light" to 0.30, "Studio" to 0.60, "Heavy" to 0.90).forEach { (label, level) ->
+                            val selected = kotlin.math.abs(project.noiseReductionStrength - level) < 0.08
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onUpdate { it.copy(noiseReductionStrength = level) } },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("nr_preset_${label.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    ProSliderRow(
+                        label = "Suppression",
+                        value = project.noiseReductionStrength.toFloat(),
+                        valueRange = 0.05f..1f,
+                        valueLabel = "${(project.noiseReductionStrength * 100).toInt()}%",
+                        onValueChange = { v -> onUpdate { it.copy(noiseReductionStrength = v.toDouble()) } },
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Low-Cut Rumble Filter (85 Hz)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text("Cuts wind gusts, desk thumps & AC hum", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        Switch(
+                            checked = project.noiseHighPassEnabled,
+                            onCheckedChange = { hp -> onUpdate { it.copy(noiseHighPassEnabled = hp) } },
+                            modifier = Modifier.testTag("noise_highpass_toggle"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5-Band Parametric Audio Equalizer Studio Card
+        val safeBands = remember(project.eqBandsDb) {
+            List(5) { idx -> project.eqBandsDb.getOrElse(idx) { 0.0 }.toFloat().coerceIn(-12f, 12f) }
+        }
+        val isEqActive = safeBands.any { kotlin.math.abs(it) >= 0.1f }
+
+        Surface(
+            color = StudioSurfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (isEqActive) AmberGold else StudioSurfaceBorder,
+                    RoundedCornerShape(12.dp),
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "5-BAND EQUALIZER (EQ)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberGold,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isEqActive) "Live biquad EQ · ${EditorCatalog.eqPresetById(project.eqPresetId).label}"
+                            else "Flat studio response (±12 dB)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdate {
+                                it.copy(
+                                    eqPresetId = "flat",
+                                    eqBandsDb = listOf(0.0, 0.0, 0.0, 0.0, 0.0),
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("eq_reset_button"),
+                    ) {
+                        Text("Flat")
+                    }
+                }
+
+                // Preset Chips
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    EditorCatalog.eqPresets.forEach { preset ->
+                        FilterChip(
+                            selected = project.eqPresetId == preset.id,
+                            onClick = {
+                                onUpdate {
+                                    it.copy(
+                                        eqPresetId = preset.id,
+                                        eqBandsDb = preset.bandsDb.map { v -> v.toDouble() },
+                                    )
+                                }
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("eq_preset_${preset.id}"),
+                        )
+                    }
+                }
+
+                // Live Frequency Response Curve Graph
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(82.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0A0F18))
+                        .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    val midY = size.height / 2f
+                    // 0 dB center line and ±6 dB guide lines
+                    drawLine(Color.White.copy(alpha = 0.16f), Offset(0f, midY), Offset(size.width, midY), 1.5f)
+                    drawLine(Color.White.copy(alpha = 0.07f), Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), 1f)
+                    drawLine(Color.White.copy(alpha = 0.07f), Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), 1f)
+
+                    val pts = safeBands.mapIndexed { idx, db ->
+                        val x = (idx.toFloat() / (safeBands.size - 1)) * size.width
+                        val norm = (db / 12f).coerceIn(-1f, 1f)
+                        val y = midY - norm * (size.height * 0.44f)
+                        Offset(x, y)
+                    }
+                    if (pts.size >= 2) {
+                        val curvePath = Path().apply {
+                            moveTo(pts.first().x, pts.first().y)
+                            for (i in 0 until pts.lastIndex) {
+                                val p0 = pts[i]
+                                val p1 = pts[i + 1]
+                                val cx = (p0.x + p1.x) / 2f
+                                cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                            }
+                        }
+                        val fillPath = Path().apply {
+                            addPath(curvePath)
+                            lineTo(size.width, midY)
+                            lineTo(0f, midY)
+                            close()
+                        }
+                        drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(
+                                listOf(LuminousTeal.copy(alpha = 0.28f), Color.Transparent)
+                            ),
+                        )
+                        drawPath(path = curvePath, color = LuminousTeal, style = Stroke(width = 4f))
+                        pts.forEachIndexed { idx, p ->
+                            val dotColor = if (kotlin.math.abs(safeBands[idx]) >= 0.2f) AmberGold else LuminousTeal
+                            drawCircle(color = dotColor, radius = 6.5f, center = p)
+                            drawCircle(color = Color(0xFF0A0F18), radius = 3f, center = p)
+                        }
+                    }
+                }
+
+                // 5 Precision Band Faders
+                EditorCatalog.eqBandLabels.forEachIndexed { idx, freqLabel ->
+                    val db = safeBands[idx]
+                    val dbStr = String.format(Locale.US, "%+.0f dB", db)
+                    ProSliderRow(
+                        label = freqLabel,
+                        value = db,
+                        valueRange = -12f..12f,
+                        valueLabel = if (kotlin.math.abs(db) < 0.2f) "0 dB" else dbStr,
+                        onValueChange = { v ->
+                            onUpdate { p ->
+                                val next = List(5) { i ->
+                                    if (i == idx) v.toDouble().coerceIn(-12.0, 12.0)
+                                    else p.eqBandsDb.getOrElse(i) { 0.0 }
+                                }
+                                p.copy(eqPresetId = "custom", eqBandsDb = next)
+                            }
+                        },
+                    )
+                }
             }
         }
     }

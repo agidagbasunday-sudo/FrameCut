@@ -6,13 +6,15 @@ import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,16 +95,24 @@ import com.example.data.AiTaskState
 import com.example.data.AiTranscriptResult
 import com.example.data.EditorCatalog
 import com.example.data.KeyframePoint
+import com.example.data.MediaImporter
 import com.example.data.MediaUtils
 import com.example.data.ProjectStatus
 import com.example.data.PublishPlatform
 import com.example.data.StudioCatalog
+import com.example.data.TimelineClip
+import com.example.data.TransitionEngine
+import com.example.data.TransitionFrameState
+import com.example.data.VideoExportEngine
 import com.example.data.VideoProject
+import java.util.Locale
 import com.example.ui.components.AspectSafeGuidesOverlay
 import com.example.ui.components.CanvasBackdropLayer
 import com.example.ui.components.FrameCutPosterImage
 import com.example.ui.components.InteractiveOverlaysLayer
+import com.example.ui.components.RealVideoPlayerSurface
 import com.example.ui.components.ResolutionBadge
+import com.example.ui.components.SyncedAudioTrackPlayer
 import com.example.ui.components.VideoEffectOverlay
 import com.example.ui.components.buildProColorFilter
 import com.example.ui.components.interpolateKeyframes
@@ -115,6 +125,8 @@ import com.example.ui.theme.StudioSurfaceRaised
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -171,6 +183,48 @@ fun EditorScreen(
     var selectedPlatform by remember { mutableStateOf(PublishPlatform.YOUTUBE) }
     var selectedTextId by remember(project.id) { mutableStateOf<String?>(null) }
     var selectedStickerId by remember(project.id) { mutableStateOf<String?>(null) }
+    var selectedClipIndex by remember(project.id) { mutableStateOf(0) }
+    var selectedBoundaryIndex by remember(project.id) { mutableStateOf(0) }
+    var defaultTransitionDurationMs by remember(project.id) { mutableLongStateOf(550L) }
+    var transitionPreviewToken by remember { mutableStateOf(0) }
+    var isPreviewingTransition by remember { mutableStateOf(false) }
+    val transitionPreviewAnim = remember { Animatable(0f) }
+    var seekRequestMs by remember(project.id) { mutableStateOf<Long?>(null) }
+    var playerError by remember(project.id, project.sourceUri) { mutableStateOf<String?>(null) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+    var filmstrip by remember(project.id, project.sourceUri) { mutableStateOf<List<android.graphics.Bitmap>>(emptyList()) }
+    var realWaveform by remember(project.id, project.sourceUri) { mutableStateOf<List<Float>>(emptyList()) }
+
+    var freezeBadgeVisible by remember { mutableStateOf(false) }
+
+    val primarySourceUri = project.clips.firstOrNull()?.sourceUri ?: project.sourceUri
+    val isImageCutout = remember(primarySourceUri) {
+        val lower = primarySourceUri?.lowercase().orEmpty()
+        lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")
+    }
+    val activeClips = remember(
+        project.clips, project.sourceUri, project.trimStartMs, project.trimEndMs,
+        project.durationMs, project.playbackSpeed, project.muteOriginalAudio, project.audioVolume, isImageCutout,
+    ) {
+        if (isImageCutout) emptyList() else project.resolvedClips()
+    }
+    val hasRealVideo = activeClips.isNotEmpty()
+    val safeDur = (if (hasRealVideo) activeClips.sumOf { it.trimmedDurationMs() } else project.durationMs)
+        .coerceAtLeast(1000L).toFloat()
+    val playFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+
+    // Load real video filmstrip & real PCM audio waveform peaks once per imported video
+    LaunchedEffect(project.id, project.sourceUri) {
+        val primarySrc = activeClips.firstOrNull()?.sourceUri ?: project.sourceUri
+        if (!primarySrc.isNullOrBlank()) {
+            val dur = activeClips.firstOrNull()?.sourceDurationMs ?: project.durationMs
+            filmstrip = MediaImporter.extractFilmstrip(context, primarySrc, dur, count = 8)
+            realWaveform = MediaImporter.extractAudioWaveform(context, primarySrc, buckets = 48)
+        } else {
+            filmstrip = emptyList()
+            realWaveform = emptyList()
+        }
+    }
 
     // Undo / Redo history stack scoped per project
     val undoStack = remember(project.id) { mutableStateListOf<VideoProject>() }
@@ -188,20 +242,71 @@ fun EditorScreen(
         onUpdateDraft(transform)
     }
 
-    val safeDur = project.durationMs.coerceAtLeast(1000L).toFloat()
-    val playFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+    // Thread-safe live Chroma Key uniform holder updated at 60fps with zero decoder teardown
+    val chromaKeyParams = remember(project.id) {
+        com.example.data.ChromaKeyParams().apply { updateFrom(project) }
+    }
+    chromaKeyParams.updateFrom(project)
 
-    // Smooth playback supporting Speed Curve and Reverse
+    // Thread-safe live 5-band EQ + Noise Reduction DSP parameter holder
+    val audioDspParams = remember(project.id) {
+        com.example.data.AudioDspParams().apply { updateFrom(project) }
+    }
+    audioDspParams.updateFrom(project)
+
+    // Synchronized background music player with real-time Fade In / Fade Out volume ramping
+    val liveAudioFade = com.example.ui.components.computeFadeGain(
+        positionMs = playheadMs,
+        totalDurationMs = safeDur.toLong(),
+        fadeInSec = project.audioFadeInSec.toFloat(),
+        fadeOutSec = project.audioFadeOutSec.toFloat(),
+    )
+    SyncedAudioTrackPlayer(
+        audioUri = project.audioTrackUri,
+        isPlaying = isPlaying,
+        volume = project.audioVolume.toFloat().coerceIn(0f, 1f),
+        gainMultiplier = liveAudioFade,
+    )
+
+    // Real-time Reverse stepping on real video + fallback playback timer for demo/image scenes
     LaunchedEffect(
+        hasRealVideo,
         isPlaying,
         project.trimStartMs,
         project.trimEndMs,
         project.playbackSpeed,
         project.speedCurveId,
         project.isReversed,
+        safeDur,
     ) {
         if (!isPlaying) return@LaunchedEffect
         val stepMs = 70L
+        if (hasRealVideo && !project.isReversed) {
+            // Forward ExoPlayer drives real position; just tick VFX animation phase smoothly
+            while (isPlaying) {
+                delay(stepMs)
+                vfxPhase += 0.14f
+            }
+            return@LaunchedEffect
+        }
+        if (hasRealVideo && project.isReversed) {
+            val totalMs = safeDur.toLong().coerceAtLeast(1000L)
+            while (isPlaying) {
+                delay(stepMs)
+                vfxPhase += 0.14f
+                val curFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+                val curveMult = EditorCatalog.sampleSpeedCurve(project.speedCurveId, curFrac)
+                val stepDelta = (stepMs * project.playbackSpeed * curveMult).toLong().coerceAtLeast(24L)
+                val next = playheadMs - stepDelta
+                val wrapped = if (next <= 0L) {
+                    transitionPulse = true
+                    totalMs
+                } else next
+                playheadMs = wrapped
+                seekRequestMs = wrapped
+            }
+            return@LaunchedEffect
+        }
         while (isPlaying) {
             delay(stepMs)
             vfxPhase += 0.14f
@@ -228,9 +333,39 @@ fun EditorScreen(
         }
     }
 
-    LaunchedEffect(transitionPulse) {
-        if (transitionPulse) {
-            delay(520L)
+    LaunchedEffect(freezeBadgeVisible) {
+        if (freezeBadgeVisible) {
+            delay(1400L)
+            freezeBadgeVisible = false
+        }
+    }
+
+    val safeBoundaryIdx = if (activeClips.size >= 2) {
+        selectedBoundaryIndex.coerceIn(0, activeClips.size - 2)
+    } else 0
+    val selectedBoundaryTransitionId = if (activeClips.size >= 2) {
+        TransitionEngine.effectiveTransitionId(activeClips[safeBoundaryIdx], project.transitionId)
+    } else {
+        project.transitionId
+    }
+    val selectedBoundaryDurationMs = if (activeClips.size >= 2) {
+        TransitionEngine.effectiveDurationMs(activeClips[safeBoundaryIdx])
+    } else {
+        defaultTransitionDurationMs.coerceIn(200L, 1500L)
+    }
+
+    LaunchedEffect(transitionPulse, transitionPreviewToken) {
+        if (transitionPulse || transitionPreviewToken > 0) {
+            val animDur = selectedBoundaryDurationMs.coerceIn(280L, 1400L).toInt()
+            if (selectedBoundaryTransitionId != "cut") {
+                isPreviewingTransition = true
+                transitionPreviewAnim.snapTo(0f)
+                transitionPreviewAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = animDur, easing = LinearEasing),
+                )
+                isPreviewingTransition = false
+            }
             transitionPulse = false
         }
     }
@@ -268,17 +403,25 @@ fun EditorScreen(
     }
 
     val activeFilter = StudioCatalog.filterById(project.filterId)
-    val colorFilter = remember(
-        project.brightness, project.contrast, project.saturation,
+    val combinedBrightness = (project.brightness.toFloat() + activeFilter.brightness).coerceIn(-0.6f, 0.6f)
+    val combinedContrast = (project.contrast.toFloat() * activeFilter.contrast).coerceIn(0.4f, 2.2f)
+    val combinedSaturation = (project.saturation.toFloat() * activeFilter.saturation).coerceIn(0f, 2.2f)
+    val colorMatrixValues = remember(
+        combinedBrightness, combinedContrast, combinedSaturation,
         project.warmth, project.tint, project.sharpen,
     ) {
-        buildProColorFilter(
-            brightness = project.brightness.toFloat(),
-            contrast = project.contrast.toFloat(),
-            saturation = project.saturation.toFloat(),
+        com.example.ui.components.buildProColorMatrixValues(
+            brightness = combinedBrightness,
+            contrast = combinedContrast,
+            saturation = combinedSaturation,
             warmth = project.warmth.toFloat(),
             tint = project.tint.toFloat(),
             sharpen = project.sharpen.toFloat(),
+        )
+    }
+    val colorFilter = remember(colorMatrixValues) {
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix(colorMatrixValues)
         )
     }
 
@@ -286,25 +429,46 @@ fun EditorScreen(
         interpolateKeyframes(project.keyframes, playFrac)
     }
 
-    val transitionScale by animateFloatAsState(
-        targetValue = if (transitionPulse && project.transitionId == "whip_zoom") 1.18f else 1f,
-        animationSpec = tween(320),
-        label = "transitionScale",
-    )
-    val transitionAlpha by animateFloatAsState(
-        targetValue = if (transitionPulse && project.transitionId == "crossfade") 0.35f else 1f,
-        animationSpec = tween(320),
-        label = "transitionAlpha",
-    )
-    val transitionShift by animateFloatAsState(
-        targetValue = if (transitionPulse && project.transitionId == "slide_left") -80f else 0f,
-        animationSpec = tween(260),
-        label = "transitionShift",
-    )
+    val activeBoundaryTransition = remember(activeClips, playheadMs, project.transitionId) {
+        TransitionEngine.detectActiveTransition(activeClips, playheadMs, project.transitionId)
+    }
+    val activeTransitionIdForOverlay = when {
+        isPreviewingTransition -> selectedBoundaryTransitionId
+        activeBoundaryTransition != null -> activeBoundaryTransition.transitionId
+        else -> null
+    }
+    val activeTransitionDurationMs = when {
+        isPreviewingTransition -> selectedBoundaryDurationMs
+        activeBoundaryTransition != null -> activeBoundaryTransition.durationMs
+        else -> 0L
+    }
+    val transitionFrame = remember(
+        isPreviewingTransition,
+        transitionPreviewAnim.value,
+        selectedBoundaryTransitionId,
+        activeBoundaryTransition,
+    ) {
+        when {
+            isPreviewingTransition -> TransitionEngine.evaluateFrame(
+                selectedBoundaryTransitionId,
+                transitionPreviewAnim.value,
+            )
+            activeBoundaryTransition != null -> TransitionEngine.evaluateFrame(
+                activeBoundaryTransition.transitionId,
+                activeBoundaryTransition.progress,
+            )
+            else -> TransitionFrameState()
+        }
+    }
 
     val shakeShift = if (project.effectId == "shake" && isPlaying) {
-        sin(vfxPhase * 24f) * 6f * project.effectIntensity.toFloat()
+        sin(vfxPhase * 24f) * 7f * project.effectIntensity.toFloat()
     } else 0f
+    val liveBlurPx = when {
+        transitionFrame.blurPx > 0.5f -> transitionFrame.blurPx
+        project.effectId == "soft_blur" -> (8f * project.effectIntensity.toFloat()).coerceAtLeast(1f)
+        else -> 0f
+    }
 
     val activeCaptionLine = remember(project.transcriptText, playheadMs, project.durationMs) {
         val lines = project.transcriptText
@@ -351,9 +515,9 @@ fun EditorScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${project.aspectRatio} · ${project.fps}fps · ${activeFilter.label}${if (project.effectId != "none") " · ${EditorCatalog.effectById(project.effectId).label}" else ""}",
+                    text = "${project.aspectRatio} · ${project.fps}fps · ${activeFilter.label}${if (project.chromaKeyEnabled) " · Chroma Key" else ""}${if (project.effectId != "none") " · ${EditorCatalog.effectById(project.effectId).label}" else ""}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = if (project.chromaKeyEnabled) Color(0xFF00E676) else TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -438,22 +602,69 @@ fun EditorScreen(
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black),
                 ) {
-                    FrameCutPosterImage(
-                        project = project,
-                        contentDescription = "Graded video preview",
-                        colorFilter = colorFilter,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val baseZoom = project.zoomScale.toFloat() * kf.scale * transitionScale
-                                scaleX = baseZoom * (if (project.flipHorizontal) -1f else 1f)
-                                scaleY = baseZoom * (if (project.flipVertical) -1f else 1f)
-                                rotationZ = project.rotationDeg.toFloat() + kf.rotationDeg
-                                alpha = (project.opacity.toFloat() * kf.opacity * transitionAlpha).coerceIn(0.05f, 1f)
-                                translationX = transitionShift + kf.offsetX + shakeShift
-                                translationY = kf.offsetY
+                    val transformModifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val baseZoom = project.zoomScale.toFloat() * kf.scale * transitionFrame.scale
+                            scaleX = baseZoom * (if (project.flipHorizontal) -1f else 1f)
+                            scaleY = baseZoom * (if (project.flipVertical) -1f else 1f)
+                            rotationZ = project.rotationDeg.toFloat() + kf.rotationDeg + transitionFrame.rotationDeg
+                            alpha = (project.opacity.toFloat() * kf.opacity * transitionFrame.alpha).coerceIn(0.04f, 1f)
+                            translationX = kf.offsetX + shakeShift + (size.width * transitionFrame.translationXFrac)
+                            translationY = kf.offsetY + (size.height * transitionFrame.translationYFrac)
+                        }
+
+                    if (hasRealVideo && playerError == null) {
+                        RealVideoPlayerSurface(
+                            clips = activeClips,
+                            isPlaying = isPlaying && !project.isReversed,
+                            playbackSpeed = project.playbackSpeed.toFloat(),
+                            speedCurveId = project.speedCurveId,
+                            volume = project.audioVolume.toFloat().coerceIn(0f, 1f),
+                            muted = project.muteOriginalAudio,
+                            seekRequestMs = seekRequestMs,
+                            onSeekConsumed = { seekRequestMs = null },
+                            onPositionChanged = { globalMs, clipIdx ->
+                                if (!project.isReversed) {
+                                    playheadMs = globalMs
+                                }
+                                selectedClipIndex = clipIdx
                             },
-                    )
+                            onError = { err -> playerError = err },
+                            colorMatrixValues = colorMatrixValues,
+                            blurRadiusPx = liveBlurPx,
+                            chromaKeyEnabled = project.chromaKeyEnabled,
+                            chromaKeyParams = chromaKeyParams,
+                            chromaKeyBgUri = project.chromaKeyBgUri,
+                            audioDspParams = audioDspParams,
+                            voiceEffectId = project.voiceEffectId,
+                            fadeInSec = project.audioFadeInSec.toFloat(),
+                            fadeOutSec = project.audioFadeOutSec.toFloat(),
+                            modifier = transformModifier,
+                        )
+                    } else if (playerError != null) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF141821))
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = "Video playback error: $playerError",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ElectricCoral,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        FrameCutPosterImage(
+                            project = project,
+                            contentDescription = "Demo scene preview",
+                            colorFilter = colorFilter,
+                            modifier = transformModifier,
+                        )
+                    }
 
                     if (activeFilter.tintHex != 0L) {
                         Box(
@@ -470,19 +681,41 @@ fun EditorScreen(
                         phase = vfxPhase,
                     )
 
-                    if (transitionPulse && project.transitionId == "film_flash") {
+                    TransitionWipeAndDipOverlay(frame = transitionFrame)
+                    if (activeTransitionIdForOverlay != null && activeTransitionIdForOverlay != "cut") {
+                        val activeLabel = StudioCatalog.transitionById(activeTransitionIdForOverlay).label
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.White.copy(alpha = 0.55f))
-                        )
+                                .align(Alignment.TopStart)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ElectricCoral.copy(alpha = 0.88f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "${activeLabel.uppercase(Locale.US)} · ${String.format(Locale.US, "%.1fs", activeTransitionDurationMs / 1000f)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
-                    if (transitionPulse && project.transitionId == "glitch") {
+                    if (freezeBadgeVisible) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(LuminousTeal.copy(alpha = 0.25f))
-                        )
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LuminousTeal.copy(alpha = 0.9f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "FREEZE · ${MediaUtils.formatTimecode(playheadMs).take(5)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioVoid,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
 
                     InteractiveOverlaysLayer(
@@ -490,6 +723,7 @@ fun EditorScreen(
                         playFrac = playFrac,
                         selectedTextId = selectedTextId,
                         selectedStickerId = selectedStickerId,
+                        isPlaying = isPlaying,
                         onSelectText = { id ->
                             selectedTextId = id
                             activeTab = EditorTab.TEXT
@@ -644,19 +878,22 @@ fun EditorScreen(
                             .minimumInteractiveComponentSize()
                             .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(8.dp))
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { transitionPulse = true }
+                            .clickable {
+                                activeTab = EditorTab.TRANSITIONS
+                                transitionPreviewToken++
+                            }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoFixHigh,
-                                contentDescription = null,
+                                contentDescription = "Open transition library",
                                 tint = AmberGold,
                                 modifier = Modifier.size(15.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = StudioCatalog.transitionById(project.transitionId).label,
+                                text = StudioCatalog.transitionById(selectedBoundaryTransitionId).label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary,
                             )
@@ -666,12 +903,64 @@ fun EditorScreen(
             }
 
             val performSplit: () -> Unit = {
-                if (project.clipCount >= 20L) {
-                    onNotice("Maximum of 20 clip segments reached.")
+                if (hasRealVideo) {
+                    val list = activeClips.toMutableList()
+                    var acc = 0L
+                    var splitDone = false
+                    for (i in list.indices) {
+                        val c = list[i]
+                        val clipDur = c.trimmedDurationMs()
+                        val startGlobal = acc
+                        val endGlobal = acc + clipDur
+                        if (playheadMs > startGlobal + 250L && playheadMs < endGlobal - 250L) {
+                            val localCutMs = c.inMs + (playheadMs - startGlobal)
+                            val first = c.copy(
+                                id = "clip_${System.currentTimeMillis()}_${i}a",
+                                outMs = localCutMs,
+                            )
+                            val second = c.copy(
+                                id = "clip_${System.currentTimeMillis()}_${i}b",
+                                inMs = localCutMs,
+                            )
+                            list.removeAt(i)
+                            list.add(i, second)
+                            list.add(i, first)
+                            selectedClipIndex = i + 1
+                            splitDone = true
+                            break
+                        }
+                        acc = endGlobal
+                    }
+                    if (!splitDone) {
+                        // Fallback: split the currently selected clip cleanly in half
+                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                        val c = list[idx]
+                        if (c.trimmedDurationMs() < 600L) {
+                            onNotice("Clip is too short to split further.")
+                        } else {
+                            val midMs = c.inMs + (c.trimmedDurationMs() / 2L)
+                            val first = c.copy(id = "clip_${System.currentTimeMillis()}_a", outMs = midMs)
+                            val second = c.copy(id = "clip_${System.currentTimeMillis()}_b", inMs = midMs)
+                            list.removeAt(idx)
+                            list.add(idx, second)
+                            list.add(idx, first)
+                            selectedClipIndex = idx + 1
+                            splitDone = true
+                        }
+                    }
+                    if (splitDone) {
+                        applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                        transitionPulse = true
+                        onNotice("Split clip into ${list.size} real segments at ${MediaUtils.formatTimecode(playheadMs)}.")
+                    }
                 } else {
-                    applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
-                    transitionPulse = true
-                    onNotice("Split clip at ${MediaUtils.formatTimecode(playheadMs)}.")
+                    if (project.clipCount >= 20L) {
+                        onNotice("Maximum of 20 clip segments reached.")
+                    } else {
+                        applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                        transitionPulse = true
+                        onNotice("Split demo clip at ${MediaUtils.formatTimecode(playheadMs)}.")
+                    }
                 }
             }
 
@@ -679,12 +968,104 @@ fun EditorScreen(
             InteractiveTimeline(
                 project = project,
                 playheadMs = playheadMs,
-                onScrub = { playheadMs = it },
+                clips = activeClips,
+                selectedClipIndex = selectedClipIndex,
+                selectedBoundaryIndex = safeBoundaryIdx,
+                filmstrip = filmstrip,
+                realWaveform = realWaveform,
+                onScrub = { targetMs ->
+                    playheadMs = targetMs
+                    if (hasRealVideo) seekRequestMs = targetMs
+                },
+                onSelectBoundary = { bIdx ->
+                    selectedBoundaryIndex = bIdx
+                    activeTab = EditorTab.TRANSITIONS
+                    val cuts = TransitionEngine.boundaryPositionsMs(activeClips)
+                    cuts.getOrNull(bIdx)?.let { cutMs ->
+                        playheadMs = cutMs
+                        if (hasRealVideo) seekRequestMs = cutMs
+                    }
+                    transitionPreviewToken++
+                },
                 onSplit = performSplit,
-                onTrimChange = { start, end ->
-                    applyEdit { it.copy(trimStartMs = start, trimEndMs = end) }
-                    if (playheadMs < start) playheadMs = start
-                    if (playheadMs > end) playheadMs = end
+                onSetIn = {
+                    if (hasRealVideo) {
+                        val list = activeClips.toMutableList()
+                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                        var offset = 0L
+                        for (i in 0 until idx) offset += list[i].trimmedDurationMs()
+                        val c = list[idx]
+                        val localPlay = (playheadMs - offset).coerceIn(0L, c.trimmedDurationMs())
+                        val maxIn = (c.outMs - 300L).coerceAtLeast(0L)
+                        val updated = c.copy(inMs = (c.inMs + localPlay).coerceIn(0L, maxIn))
+                        list[idx] = updated
+                        val newTotal = list.sumOf { it.trimmedDurationMs() }
+                        applyEdit {
+                            it.copy(
+                                clips = list,
+                                trimStartMs = if (list.size == 1) updated.inMs else 0L,
+                                trimEndMs = if (list.size == 1) updated.outMs else newTotal,
+                            )
+                        }
+                        playheadMs = offset
+                        seekRequestMs = offset
+                        onNotice("Set In on clip #${idx + 1} (${MediaUtils.formatTimecode(updated.trimmedDurationMs())}).")
+                    } else {
+                        val upper = (project.trimEndMs - 1000L).coerceAtLeast(0L)
+                        val newStart = playheadMs.coerceIn(0L, upper)
+                        applyEdit { it.copy(trimStartMs = newStart) }
+                        if (playheadMs < newStart) playheadMs = newStart
+                    }
+                },
+                onSetOut = {
+                    if (hasRealVideo) {
+                        val list = activeClips.toMutableList()
+                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                        var offset = 0L
+                        for (i in 0 until idx) offset += list[i].trimmedDurationMs()
+                        val c = list[idx]
+                        val localPlay = (playheadMs - offset).coerceIn(0L, c.trimmedDurationMs())
+                        val minOut = (c.inMs + 300L).coerceAtMost(c.sourceDurationMs)
+                        val updated = c.copy(outMs = (c.inMs + localPlay).coerceIn(minOut, c.sourceDurationMs))
+                        list[idx] = updated
+                        val newTotal = list.sumOf { it.trimmedDurationMs() }
+                        applyEdit {
+                            it.copy(
+                                clips = list,
+                                trimStartMs = if (list.size == 1) updated.inMs else 0L,
+                                trimEndMs = if (list.size == 1) updated.outMs else newTotal,
+                            )
+                        }
+                        if (playheadMs > newTotal) {
+                            playheadMs = newTotal
+                            seekRequestMs = newTotal
+                        }
+                        onNotice("Set Out on clip #${idx + 1} (${MediaUtils.formatTimecode(updated.trimmedDurationMs())}).")
+                    } else {
+                        val maxDur = project.durationMs.coerceAtLeast(0L)
+                        val lower = (project.trimStartMs + 1000L).coerceAtMost(maxDur)
+                        val newEnd = playheadMs.coerceIn(lower, maxDur)
+                        applyEdit { it.copy(trimEndMs = newEnd) }
+                        if (playheadMs > newEnd) playheadMs = newEnd
+                    }
+                },
+                onResetTrim = {
+                    if (hasRealVideo) {
+                        val reset = activeClips.map { c -> c.copy(inMs = 0L, outMs = c.sourceDurationMs) }
+                        applyEdit {
+                            it.copy(
+                                trimStartMs = 0L,
+                                trimEndMs = reset.sumOf { c -> c.sourceDurationMs },
+                                clips = reset,
+                            )
+                        }
+                        playheadMs = 0L
+                        seekRequestMs = 0L
+                        onNotice("Reset clip trim bounds to full length.")
+                    } else {
+                        applyEdit { it.copy(trimStartMs = 0L, trimEndMs = it.durationMs) }
+                        playheadMs = 0L
+                    }
                 },
             )
 
@@ -704,16 +1085,41 @@ fun EditorScreen(
                             onUpdate = applyEdit,
                             onSplit = performSplit,
                             onDuplicate = {
-                                applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
-                                onNotice("Duplicated clip segment.")
+                                if (hasRealVideo) {
+                                    val list = activeClips.toMutableList()
+                                    val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                                    val copy = list[idx].copy(id = "clip_${System.currentTimeMillis()}_dup")
+                                    list.add(idx + 1, copy)
+                                    applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                                    onNotice("Duplicated clip #${idx + 1}.")
+                                } else {
+                                    applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                                    onNotice("Duplicated clip segment.")
+                                }
                             },
                             onDeleteClip = {
-                                applyEdit { p -> p.copy(clipCount = (p.clipCount - 1L).coerceAtLeast(1L)) }
-                                onNotice("Removed clip segment.")
+                                if (hasRealVideo) {
+                                    if (activeClips.size <= 1) {
+                                        onNotice("Cannot delete the only clip in the project.")
+                                    } else {
+                                        val list = activeClips.toMutableList()
+                                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                                        list.removeAt(idx)
+                                        selectedClipIndex = (idx - 1).coerceAtLeast(0)
+                                        applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                                        onNotice("Deleted clip #${idx + 1}.")
+                                    }
+                                } else {
+                                    applyEdit { p -> p.copy(clipCount = (p.clipCount - 1L).coerceAtLeast(1L)) }
+                                    onNotice("Removed clip segment.")
+                                }
                             },
                             onFreezeFrame = {
+                                isPlaying = false
+                                freezeBadgeVisible = true
+                                if (hasRealVideo) seekRequestMs = playheadMs
                                 applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
-                                onNotice("Inserted freeze frame at ${MediaUtils.formatTimecode(playheadMs)}.")
+                                onNotice("Frozen at ${MediaUtils.formatTimecode(playheadMs)}.")
                             },
                         )
 
@@ -722,8 +1128,11 @@ fun EditorScreen(
                             playFrac = playFrac,
                             onUpdate = applyEdit,
                             onFreezeFrame = {
+                                isPlaying = false
+                                freezeBadgeVisible = true
+                                if (hasRealVideo) seekRequestMs = playheadMs
                                 applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
-                                onNotice("Inserted freeze frame at ${MediaUtils.formatTimecode(playheadMs)}.")
+                                onNotice("Frozen frame held at ${MediaUtils.formatTimecode(playheadMs)}.")
                             },
                         )
 
@@ -744,6 +1153,7 @@ fun EditorScreen(
                         EditorTab.EFFECTS -> EffectsToolPanel(
                             project = project,
                             onUpdate = applyEdit,
+                            onNotice = onNotice,
                         )
 
                         EditorTab.FILTERS -> FiltersToolPanel(
@@ -777,16 +1187,62 @@ fun EditorScreen(
                             project = project,
                             playFrac = playFrac,
                             onJumpToFrac = { frac ->
-                                playheadMs = (frac * safeDur).toLong().coerceIn(0L, project.durationMs)
+                                val targetMs = (frac * safeDur).toLong().coerceIn(0L, safeDur.toLong())
+                                playheadMs = targetMs
+                                if (hasRealVideo) seekRequestMs = targetMs
                             },
                             onUpdate = applyEdit,
                         )
 
-                        EditorTab.TRANSITIONS -> TransitionsToolPanel(
-                            project = project,
-                            onSelect = { id ->
-                                applyEdit { it.copy(transitionId = id) }
-                                transitionPulse = true
+                        EditorTab.TRANSITIONS -> TransitionLibraryPanel(
+                            activeTransitionId = selectedBoundaryTransitionId,
+                            activeDurationMs = selectedBoundaryDurationMs,
+                            clipCount = if (hasRealVideo) activeClips.size else project.clipCount.toInt(),
+                            selectedBoundaryIndex = safeBoundaryIdx,
+                            onSelectTransition = { id ->
+                                val defaultDur = StudioCatalog.transitionById(id).defaultDurationMs
+                                    .let { if (it > 0L) it else selectedBoundaryDurationMs }
+                                if (activeClips.size >= 2) {
+                                    val list = activeClips.toMutableList()
+                                    val bIdx = safeBoundaryIdx
+                                    list[bIdx] = list[bIdx].copy(
+                                        transitionAfterId = id,
+                                        transitionDurationMs = defaultDur.coerceIn(200L, 1500L),
+                                    )
+                                    applyEdit { it.copy(clips = list, transitionId = id) }
+                                } else {
+                                    defaultTransitionDurationMs = defaultDur.coerceIn(200L, 1500L)
+                                    applyEdit { it.copy(transitionId = id) }
+                                }
+                                transitionPreviewToken++
+                            },
+                            onDurationChange = { durMs ->
+                                val clamped = durMs.coerceIn(200L, 1500L)
+                                if (activeClips.size >= 2) {
+                                    val list = activeClips.toMutableList()
+                                    val bIdx = safeBoundaryIdx
+                                    list[bIdx] = list[bIdx].copy(transitionDurationMs = clamped)
+                                    applyEdit { it.copy(clips = list) }
+                                } else {
+                                    defaultTransitionDurationMs = clamped
+                                }
+                                transitionPreviewToken++
+                            },
+                            onApplyToAll = {
+                                if (activeClips.size >= 2) {
+                                    val updated = activeClips.map { c ->
+                                        c.copy(
+                                            transitionAfterId = selectedBoundaryTransitionId,
+                                            transitionDurationMs = selectedBoundaryDurationMs,
+                                        )
+                                    }
+                                    applyEdit { it.copy(clips = updated, transitionId = selectedBoundaryTransitionId) }
+                                    onNotice("Applied ${StudioCatalog.transitionById(selectedBoundaryTransitionId).label} to all ${activeClips.size - 1} cuts.")
+                                    transitionPreviewToken++
+                                }
+                            },
+                            onPreview = {
+                                transitionPreviewToken++
                             },
                         )
 
@@ -840,23 +1296,46 @@ fun EditorScreen(
                             onUpdate = applyEdit,
                             onStartExport = {
                                 if (isExporting) return@ExportToolPanel
-                                scope.launch {
-                                    isExporting = true
-                                    exportProgress = 0.05f
-                                    for (step in 1..10) {
-                                        delay(140L)
-                                        exportProgress = step / 10f
-                                    }
-                                    isExporting = false
-                                    onSaveCloud(ProjectStatus.EXPORTED)
-                                    onNotice(
-                                        if (project.resolution == "4K") {
-                                            "4K AI Upscaled master ready & saved."
-                                        } else {
-                                            "1080p Full HD master ready & saved."
-                                        }
-                                    )
+                                if (!hasRealVideo) {
+                                    onNotice("Import a real video from your phone gallery to render an MP4.")
+                                    return@ExportToolPanel
                                 }
+                                exportJob = scope.launch {
+                                    isExporting = true
+                                    exportProgress = 0.02f
+                                    val result = VideoExportEngine.exportProjectToMp4(
+                                        context = context,
+                                        project = project,
+                                        onProgress = { pct -> exportProgress = pct },
+                                    )
+                                    isExporting = false
+                                    result.onSuccess { outcome ->
+                                        onUpdateDraft {
+                                            it.copy(
+                                                status = ProjectStatus.EXPORTED.name,
+                                                exportedVideoUri = outcome.shareUri.toString(),
+                                                exportedVideoPath = outcome.internalFile.absolutePath,
+                                            )
+                                        }
+                                        onSaveCloud(ProjectStatus.EXPORTED)
+                                        onNotice(
+                                            "Saved ${outcome.displayName} (${VideoExportEngine.formatFileSize(outcome.sizeBytes)}) to Movies/FrameCut."
+                                        )
+                                    }.onFailure { err ->
+                                        exportProgress = 0f
+                                        if (err !is kotlinx.coroutines.CancellationException) {
+                                            onNotice(err.localizedMessage ?: "Export failed. Try 1080p or check free storage.")
+                                        }
+                                    }
+                                    exportJob = null
+                                }
+                            },
+                            onCancelExport = {
+                                exportJob?.cancel()
+                                exportJob = null
+                                isExporting = false
+                                exportProgress = 0f
+                                onNotice("Export cancelled.")
                             },
                             onOpenPublish = { platform ->
                                 selectedPlatform = platform
@@ -938,7 +1417,7 @@ fun EditorScreen(
                     title = finalTitle,
                     caption = finalCaption,
                     hashtags = tags,
-                    sourceUri = project.sourceUri,
+                    sourceUri = project.exportedVideoUri ?: project.sourceUri,
                 )
             },
         )
@@ -949,22 +1428,32 @@ fun EditorScreen(
 private fun InteractiveTimeline(
     project: VideoProject,
     playheadMs: Long,
+    clips: List<TimelineClip>,
+    selectedClipIndex: Int,
+    selectedBoundaryIndex: Int,
+    filmstrip: List<android.graphics.Bitmap>,
+    realWaveform: List<Float>,
     onScrub: (Long) -> Unit,
+    onSelectBoundary: (Int) -> Unit,
     onSplit: () -> Unit,
-    onTrimChange: (Long, Long) -> Unit,
+    onSetIn: () -> Unit,
+    onSetOut: () -> Unit,
+    onResetTrim: () -> Unit,
 ) {
-    val durationMs = project.durationMs
+    val hasReal = clips.isNotEmpty()
+    val durationMs = if (hasReal) clips.sumOf { it.trimmedDurationMs() }.coerceAtLeast(1000L) else project.durationMs
     val trimStartMs = project.trimStartMs
     val trimEndMs = project.trimEndMs
-    val clipCount = project.clipCount.toInt()
+    val clipCount = if (hasReal) clips.size else project.clipCount.toInt()
     val hasTranscript = !project.transcriptText.isNullOrBlank()
     val hasLayers = project.textOverlays.isNotEmpty() || project.stickerOverlays.isNotEmpty() || !project.overlayUri.isNullOrBlank()
     val hasEffect = project.effectId != "none"
 
     val safeDur = durationMs.coerceAtLeast(1000L).toFloat()
-    val startFrac = (trimStartMs / safeDur).coerceIn(0f, 0.92f)
-    val endFrac = (trimEndMs / safeDur).coerceIn(startFrac + 0.05f, 1f)
+    val startFrac = if (hasReal) 0f else (trimStartMs / safeDur).coerceIn(0f, 0.92f)
+    val endFrac = if (hasReal) 1f else (trimEndMs / safeDur).coerceIn(startFrac + 0.05f, 1f)
     val playFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
+    val imageStrip = remember(filmstrip) { filmstrip.map { it.asImageBitmap() } }
 
     Surface(
         color = StudioSurface,
@@ -979,12 +1468,13 @@ private fun InteractiveTimeline(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "TIMELINE · $clipCount ${if (clipCount == 1) "CLIP" else "CLIPS"}",
+                    text = "TIMELINE · $clipCount ${if (clipCount == 1) "CLIP" else "CLIPS"}${if (hasReal) " · REAL VIDEO" else " · DEMO"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = if (hasReal) LuminousTeal else TextSecondary,
                 )
                 Text(
-                    text = "${MediaUtils.formatTimecode(trimStartMs)} – ${MediaUtils.formatTimecode(trimEndMs)}",
+                    text = if (hasReal) MediaUtils.formatTimecode(durationMs)
+                    else "${MediaUtils.formatTimecode(trimStartMs)} – ${MediaUtils.formatTimecode(trimEndMs)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = AmberGold,
                 )
@@ -994,6 +1484,24 @@ private fun InteractiveTimeline(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(104.dp)
+                    .pointerInput(clips, durationMs) {
+                        detectTapGestures { offset ->
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            if (clips.size >= 2) {
+                                val cuts = TransitionEngine.boundaryPositionsMs(clips)
+                                val hitIdx = cuts.indices.firstOrNull { i ->
+                                    val cx = (cuts[i] / safeDur) * w
+                                    kotlin.math.abs(offset.x - cx) <= 26f
+                                }
+                                if (hitIdx != null) {
+                                    onSelectBoundary(hitIdx)
+                                    return@detectTapGestures
+                                }
+                            }
+                            val frac = (offset.x / w).coerceIn(0f, 1f)
+                            onScrub((frac * safeDur).toLong())
+                        }
+                    }
                     .pointerInput(durationMs) {
                         detectHorizontalDragGestures { change, _ ->
                             val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -1015,38 +1523,105 @@ private fun InteractiveTimeline(
                     val capY = audioY + audioH + 4f
                     val capH = size.height * 0.09f
 
-                    // Video clips
-                    val segCount = clipCount.coerceIn(1, 10)
-                    val segW = (w - (segCount - 1) * 4f) / segCount
-                    for (i in 0 until segCount) {
-                        val sx = i * (segW + 4f)
-                        drawRoundRect(
-                            color = Color(0xFF1F2B3E),
-                            topLeft = Offset(sx, videoY),
-                            size = Size(segW, videoH),
-                            cornerRadius = CornerRadius(6f, 6f),
-                        )
+                    // Draw real filmstrip thumbnails across the video track background
+                    if (imageStrip.isNotEmpty()) {
+                        val tileW = w / imageStrip.size.toFloat()
+                        imageStrip.forEachIndexed { idx, img ->
+                            drawImage(
+                                image = img,
+                                dstOffset = androidx.compose.ui.unit.IntOffset((idx * tileW).toInt(), videoY.toInt()),
+                                dstSize = androidx.compose.ui.unit.IntSize(tileW.toInt() + 1, videoH.toInt()),
+                            )
+                        }
+                    }
+
+                    // Video clip segments (proportional to real TimelineClip lengths when real video is loaded)
+                    if (hasReal) {
+                        var cursorX = 0f
+                        clips.forEachIndexed { i, clip ->
+                            val segW = ((clip.trimmedDurationMs() / safeDur) * w).coerceAtLeast(10f)
+                            val isSelected = i == selectedClipIndex
+                            drawRoundRect(
+                                color = if (imageStrip.isEmpty()) Color(0xFF1F2B3E) else Color.Black.copy(alpha = 0.22f),
+                                topLeft = Offset(cursorX + 1.5f, videoY),
+                                size = Size((segW - 3f).coerceAtLeast(4f), videoH),
+                                cornerRadius = CornerRadius(6f, 6f),
+                            )
+                            drawRoundRect(
+                                color = if (isSelected) LuminousTeal else ElectricCoral.copy(alpha = 0.65f),
+                                topLeft = Offset(cursorX + 1.5f, videoY),
+                                size = Size((segW - 3f).coerceAtLeast(4f), videoH),
+                                cornerRadius = CornerRadius(6f, 6f),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (isSelected) 3f else 1.5f),
+                            )
+                            cursorX += segW
+                        }
+                        // Draw tappable transition badges centered on every clip cut boundary
+                        if (clips.size >= 2) {
+                            var cutX = 0f
+                            for (i in 0 until clips.lastIndex) {
+                                val segW = ((clips[i].trimmedDurationMs() / safeDur) * w).coerceAtLeast(10f)
+                                cutX += segW
+                                val tid = TransitionEngine.effectiveTransitionId(clips[i], project.transitionId)
+                                val isSelBoundary = i == selectedBoundaryIndex
+                                val hasTransition = tid != "cut"
+                                val badgeColor = when {
+                                    isSelBoundary -> AmberGold
+                                    hasTransition -> ElectricCoral
+                                    else -> Color(0xFF475569)
+                                }
+                                val cy = videoY + videoH / 2f
+                                val half = if (isSelBoundary) 9.5f else 7.5f
+                                val diamond = Path().apply {
+                                    moveTo(cutX, cy - half)
+                                    lineTo(cutX + half, cy)
+                                    lineTo(cutX, cy + half)
+                                    lineTo(cutX - half, cy)
+                                    close()
+                                }
+                                drawPath(diamond, color = badgeColor)
+                                drawPath(
+                                    diamond,
+                                    color = Color(0xFF0A0E16),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f),
+                                )
+                            }
+                        }
+                    } else {
+                        val segCount = clipCount.coerceIn(1, 10)
+                        val segW = (w - (segCount - 1) * 4f) / segCount
+                        for (i in 0 until segCount) {
+                            val sx = i * (segW + 4f)
+                            drawRoundRect(
+                                color = Color(0xFF1F2B3E),
+                                topLeft = Offset(sx, videoY),
+                                size = Size(segW, videoH),
+                                cornerRadius = CornerRadius(6f, 6f),
+                            )
+                        }
                     }
 
                     // Active trim window + handles
                     val tx = startFrac * w
                     val tw = ((endFrac - startFrac) * w).coerceAtLeast(16f)
-                    drawRoundRect(
-                        color = ElectricCoral.copy(alpha = 0.24f),
-                        topLeft = Offset(tx, videoY),
-                        size = Size(tw, videoH),
-                        cornerRadius = CornerRadius(6f, 6f),
-                    )
+                    if (!hasReal) {
+                        drawRoundRect(
+                            color = ElectricCoral.copy(alpha = 0.24f),
+                            topLeft = Offset(tx, videoY),
+                            size = Size(tw, videoH),
+                            cornerRadius = CornerRadius(6f, 6f),
+                        )
+                    }
                     drawRoundRect(
                         color = ElectricCoral,
                         topLeft = Offset(tx, videoY),
-                        size = Size(10f, videoH),
+                        size = Size(8f, videoH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
                     drawRoundRect(
                         color = ElectricCoral,
-                        topLeft = Offset((tx + tw - 10f).coerceAtLeast(0f), videoY),
-                        size = Size(10f, videoH),
+                        topLeft = Offset((tx + tw - 8f).coerceAtLeast(0f), videoY),
+                        size = Size(8f, videoH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
 
@@ -1066,11 +1641,16 @@ private fun InteractiveTimeline(
                         cornerRadius = CornerRadius(4f, 4f),
                     )
 
-                    // Audio waveform + optional Beat Markers
-                    val bars = 46
+                    // Real extracted audio waveform peaks (fallback sine bars only when no audio decoded yet)
+                    val bars = if (realWaveform.isNotEmpty()) realWaveform.size else 46
                     val barStep = w / bars
                     for (b in 0 until bars) {
-                        val amp = (0.3f + 0.65f * abs(sin(b * 0.72f))) * audioH
+                        val normAmp = if (realWaveform.isNotEmpty()) {
+                            realWaveform[b].coerceIn(0.08f, 1f)
+                        } else {
+                            (0.3f + 0.65f * abs(sin(b * 0.72f)))
+                        }
+                        val amp = normAmp * audioH
                         val bx = b * barStep + barStep * 0.25f
                         val inRange = (b.toFloat() / bars) in startFrac..endFrac
                         val color = when {
@@ -1168,11 +1748,7 @@ private fun InteractiveTimeline(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clickable {
-                            val upper = (trimEndMs - 1000L).coerceAtLeast(0L)
-                            val newStart = playheadMs.coerceIn(0L, upper)
-                            onTrimChange(newStart, trimEndMs)
-                        }
+                        .clickable(onClick = onSetIn)
                         .padding(vertical = 8.dp),
                 ) {
                     Text("Set In", style = MaterialTheme.typography.labelSmall, color = ElectricCoral, textAlign = TextAlign.Center)
@@ -1183,12 +1759,7 @@ private fun InteractiveTimeline(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clickable {
-                            val maxDur = durationMs.coerceAtLeast(0L)
-                            val lower = (trimStartMs + 1000L).coerceAtMost(maxDur)
-                            val newEnd = playheadMs.coerceIn(lower, maxDur)
-                            onTrimChange(trimStartMs, newEnd)
-                        }
+                        .clickable(onClick = onSetOut)
                         .padding(vertical = 8.dp),
                 ) {
                     Text("Set Out", style = MaterialTheme.typography.labelSmall, color = ElectricCoral, textAlign = TextAlign.Center)
@@ -1199,7 +1770,7 @@ private fun InteractiveTimeline(
                     modifier = Modifier
                         .weight(0.9f)
                         .minimumInteractiveComponentSize()
-                        .clickable { onTrimChange(0L, durationMs) }
+                        .clickable(onClick = onResetTrim)
                         .padding(vertical = 8.dp),
                 ) {
                     Text("Reset", style = MaterialTheme.typography.labelSmall, color = TextSecondary, textAlign = TextAlign.Center)
