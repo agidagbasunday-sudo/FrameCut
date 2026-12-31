@@ -39,6 +39,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -59,6 +60,9 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+fun configuredFirebaseAuth(context: Context): FirebaseAuth? =
+    FirebaseApp.getApps(context).firstOrNull()?.let { FirebaseAuth.getInstance(it) }
+
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
         trySend(auth.currentUser)
@@ -67,10 +71,17 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
-private fun Context.configuredGoogleWebClientId(): String? =
-    runCatching { getString(R.string.default_web_client_id).trim() }
+fun configuredGoogleWebClientId(context: Context): String? {
+    val resourceId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName,
+    )
+    if (resourceId == 0) return null
+    return runCatching { context.getString(resourceId).trim() }
         .getOrNull()
         ?.takeIf { it.isNotEmpty() }
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -79,7 +90,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val auth = configuredFirebaseAuth(context) ?: run {
+        onUnauthenticated()
+        return
+    }
+    if (auth.currentUser != null) {
         onAuthSuccess()
         return
     }
@@ -87,7 +102,7 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
-    val clientId = context.configuredGoogleWebClientId() ?: run {
+    val clientId = configuredGoogleWebClientId(context) ?: run {
         onUnauthenticated()
         return
     }
@@ -105,7 +120,7 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -126,11 +141,15 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
 ) {
+    val auth = configuredFirebaseAuth(context) ?: run {
+        onAuthError("Firebase is not configured in this build. Continue in local mode.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
         return
     }
-    val clientId = context.configuredGoogleWebClientId() ?: run {
+    val clientId = configuredGoogleWebClientId(context) ?: run {
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
         return
     }
@@ -144,7 +163,7 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned.")
