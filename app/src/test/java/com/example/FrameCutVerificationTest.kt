@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.configuredFirebaseAuth
+import com.example.core.configuredGoogleWebClientId
+import com.example.core.configureAppCheck
 import com.example.data.AudioDspParams
 import com.example.data.AudioSynthGenerator
 import com.example.data.EditorCatalog
@@ -91,6 +94,13 @@ class FrameCutVerificationTest {
         assertEquals(1, found.clips.size)
         assertEquals(1_000L, found.clips.first().inMs)
         assertEquals(10_500L, found.clips.first().outMs)
+    }
+
+    @Test
+    fun `missing Firebase configuration leaves authentication unavailable without crashing`() {
+        configureAppCheck(context, null)
+        assertNull(configuredFirebaseAuth(context))
+        assertNull(configuredGoogleWebClientId(context))
     }
 
     @Test

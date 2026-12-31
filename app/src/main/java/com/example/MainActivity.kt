@@ -58,6 +58,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.authStateFlow
+import com.example.core.configuredFirebaseAuth
+import com.example.core.configuredGoogleWebClientId
 import com.example.core.configureAppCheck
 import com.example.core.signOut
 import com.example.data.AiStudioRepository
@@ -82,9 +84,8 @@ import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,8 +111,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun FrameCutAppRoot() {
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val context = LocalContext.current
+    val auth = remember { configuredFirebaseAuth(context) }
+    val signInAvailable = auth != null && configuredGoogleWebClientId(context) != null
+    val authState = remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
+    val currentUser by authState
+        .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
     val user = currentUser
     var showAuthOverlay by rememberSaveable { mutableStateOf(false) }
 
@@ -122,6 +127,7 @@ private fun FrameCutAppRoot() {
     val sessionKey = user?.uid ?: "guest"
     if (showAuthOverlay && user == null) {
         AuthScreen(
+            isSignInAvailable = signInAvailable,
             onAuthSuccess = { showAuthOverlay = false },
             onSkip = { showAuthOverlay = false },
         )

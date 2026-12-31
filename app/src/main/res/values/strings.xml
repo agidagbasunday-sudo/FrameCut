@@ -1,8 +1,9 @@
 <resources>
     <string name="app_name">FrameCut</string>
-    <string name="default_web_client_id"></string>
     <string name="tagline">Edit, cut, grade, and export crisp video — securely backed up to your Google account.</string>
     <string name="sign_in_google">Sign in with Google</string>
+    <string name="cloud_sign_in_unavailable">Google sign-in isn't configured in this build. Your projects remain saved on this phone.</string>
+    <string name="auth_local_mode_message">Create, edit, and export videos on this phone without an account.</string>
     <string name="nav_studio">Studio</string>
     <string name="nav_editor">Editor</string>
     <string name="nav_react">Record</string>

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,6 +69,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
+    isSignInAvailable: Boolean,
     onAuthSuccess: () -> Unit,
     onSkip: (() -> Unit)? = null,
 ) {
@@ -79,7 +81,8 @@ fun AuthScreen(
         androidx.activity.compose.BackHandler(onBack = onSkip)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isSignInAvailable) {
+        if (!isSignInAvailable) return@LaunchedEffect
         withFrameNanos { }
         delay(400L)
         val credentialManager = CredentialManager.create(context)
@@ -165,7 +168,11 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Sign in with Google in one tap to back up your projects — or keep editing freely on this device without an account.",
+                    text = if (isSignInAvailable) {
+                        "Sign in with Google in one tap to back up your projects — or keep editing freely on this device without an account."
+                    } else {
+                        stringResource(R.string.auth_local_mode_message)
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,
@@ -177,39 +184,59 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        AuthFeatureTile(
-                            icon = Icons.Rounded.CloudDone,
-                            label = "Cloud Backup",
-                            accent = SecondaryAccent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AuthFeatureTile(
-                            icon = Icons.Rounded.Lock,
-                            label = "Private Vault",
-                            accent = PrimaryAccent,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        AuthFeatureTile(
-                            icon = Icons.Rounded.Hd,
-                            label = "4K Export",
-                            accent = PrimaryAccent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AuthFeatureTile(
-                            icon = Icons.Rounded.AutoAwesome,
-                            label = "AI Captions",
-                            accent = SecondaryAccent,
-                            modifier = Modifier.weight(1f),
-                        )
+                    if (isSignInAvailable) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.CloudDone,
+                                label = "Cloud Backup",
+                                accent = SecondaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.Lock,
+                                label = "Private Vault",
+                                accent = PrimaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.Hd,
+                                label = "4K Export",
+                                accent = PrimaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "AI Captions",
+                                accent = SecondaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.MovieCreation,
+                                label = "On-device editing",
+                                accent = SecondaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AuthFeatureTile(
+                                icon = Icons.Rounded.Hd,
+                                label = "Local export",
+                                accent = PrimaryAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -240,13 +267,31 @@ fun AuthScreen(
                     }
                 }
 
-                GoogleSignInButton(
-                    onAuthSuccess = {
-                        errorMessage = null
-                        onAuthSuccess()
-                    },
-                    onAuthError = { msg -> errorMessage = msg },
-                )
+                if (isSignInAvailable) {
+                    GoogleSignInButton(
+                        onAuthSuccess = {
+                            errorMessage = null
+                            onAuthSuccess()
+                        },
+                        onAuthError = { msg -> errorMessage = msg },
+                    )
+                } else {
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_unavailable_notice"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cloud_sign_in_unavailable),
+                            color = TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
 
                 if (onSkip != null) {
                     Spacer(modifier = Modifier.height(10.dp))
