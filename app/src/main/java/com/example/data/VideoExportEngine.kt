@@ -575,8 +575,8 @@ object VideoExportEngine {
                 val teal = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.argb((fxAlpha * 0.16f).toInt(), 0, 229, 196)
                 }
-                canvas.drawRect(0f, h * 0.2f, w, h * 0.2f + bandHeight, red)
-                canvas.drawRect(0f, h * 0.72f, w, h * 0.72f + bandHeight, teal)
+                canvas.drawRect(0f, h * 0.2f, w.toFloat(), h * 0.2f + bandHeight, red)
+                canvas.drawRect(0f, h * 0.72f, w.toFloat(), h * 0.72f + bandHeight, teal)
             }
             "prism_shift" -> {
                 val prism = Paint(Paint.ANTI_ALIAS_FLAG).apply {
