@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">FrameCut</string>
+    <string name="default_web_client_id"></string>
     <string name="tagline">Edit, cut, grade, and export crisp video — securely backed up to your Google account.</string>
     <string name="sign_in_google">Sign in with Google</string>
     <string name="nav_studio">Studio</string>
