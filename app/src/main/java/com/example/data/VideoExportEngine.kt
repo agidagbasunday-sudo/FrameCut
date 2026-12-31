@@ -5,8 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -81,14 +84,30 @@ object VideoExportEngine {
         val outFile = File(exportDir, fileName)
 
         val (targetW, targetH) = resolveOutputDimensions(project.aspectRatio, project.resolution)
-        val videoEffects = buildVideoEffects(project, targetW, targetH)
 
         val dspParams = AudioDspParams().apply { updateFrom(project) }
         val audioProcessors = if (!dspParams.isNeutral()) {
             listOf<androidx.media3.common.audio.AudioProcessor>(AudioDspProcessor(dspParams))
         } else emptyList()
 
+        val videoEffects = buildVideoEffects(project, targetW, targetH)
+        var clipOffsetMs = 0L
         val editedItems = clips.mapIndexed { idx, clip ->
+            val clipVideoEffects = project.transcriptText
+                ?.takeIf { it.isNotBlank() }
+                ?.let { subtitleText ->
+                    videoEffects + OverlayEffect(
+                        listOf(
+                            createSubtitleOverlay(
+                                subtitleText = subtitleText,
+                                width = targetW.coerceAtMost(1080),
+                                height = targetH.coerceAtMost(1920),
+                                durationMs = project.trimmedDurationMs(),
+                                clipOffsetMs = clipOffsetMs,
+                            )
+                        )
+                    )
+                } ?: videoEffects
             val inTransId = if (idx > 0) {
                 TransitionEngine.effectiveTransitionId(clips[idx - 1], project.transitionId)
             } else {
@@ -110,9 +129,9 @@ object VideoExportEngine {
                     outTransitionId = outTransId,
                     outDurationMs = outDurMs,
                 )
-                listOf<Effect>(transEffect) + videoEffects
+                listOf<Effect>(transEffect) + clipVideoEffects
             } else {
-                videoEffects
+                clipVideoEffects
             }
 
             val mediaItem = MediaItem.Builder()
@@ -124,6 +143,7 @@ object VideoExportEngine {
                         .build()
                 )
                 .build()
+            clipOffsetMs += clip.trimmedDurationMs()
             EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(project.muteOriginalAudio || clip.muted)
                 .setEffects(Effects(audioProcessors, clipEffects))
@@ -407,6 +427,107 @@ object VideoExportEngine {
         return effects
     }
 
+    private fun createSubtitleOverlay(
+        subtitleText: String,
+        width: Int,
+        height: Int,
+        durationMs: Long,
+        clipOffsetMs: Long,
+    ): BitmapOverlay {
+        val lines = subtitleText.lines().map(String::trim).filter(String::isNotEmpty)
+        val parsedCues = lines.mapNotNull { line ->
+            val match = Regex("""^((?:\d{2}:)?\d{2}:\d{2})\s*(.*)$""").matchEntire(line)
+                ?: return@mapNotNull null
+            val parts = match.groupValues[1].split(':').mapNotNull(String::toLongOrNull)
+            if (parts.size !in 2..3) return@mapNotNull null
+            val text = match.groupValues[2].trim()
+            if (text.isEmpty()) return@mapNotNull null
+            val seconds = if (parts.size == 3) {
+                parts[0] * 3600L + parts[1] * 60L + parts[2]
+            } else {
+                parts[0] * 60L + parts[1]
+            }
+            seconds * 1000L to text
+        }
+        val cues = if (parsedCues.size == lines.size && parsedCues.isNotEmpty()) {
+            parsedCues
+        } else {
+            lines.mapIndexed { index, line ->
+                (durationMs * index / lines.size.coerceAtLeast(1)) to
+                    line.replace(Regex("""^(?:\d{2}:)?\d{2}:\d{2}\s*"""), "")
+            }
+        }
+        val emptyBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+
+        return object : BitmapOverlay() {
+            private var lastCueIndex = Int.MIN_VALUE
+            private var lastBitmap = emptyBitmap
+
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                val absoluteTimeUs = presentationTimeUs + clipOffsetMs * 1_000L
+                val cueIndex = cues.indexOfLast { it.first * 1_000L <= absoluteTimeUs }
+                if (cueIndex != lastCueIndex) {
+                    lastBitmap = if (cueIndex >= 0) {
+                        renderSubtitleBitmap(cues[cueIndex].second, width, height)
+                    } else {
+                        emptyBitmap
+                    }
+                    lastCueIndex = cueIndex
+                }
+                return lastBitmap
+            }
+        }
+    }
+
+    private fun renderSubtitleBitmap(text: String, width: Int, height: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = (width * 0.052f).coerceIn(32f, 64f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val maxTextWidth = width * 0.86f
+        val lines = mutableListOf<String>()
+        var current = ""
+        text.trim().split(Regex("\\s+")).forEach { word ->
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (current.isNotEmpty() && textPaint.measureText(candidate) > maxTextWidth) {
+                lines.add(current)
+                current = word
+            } else {
+                current = candidate
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current)
+        val visibleLines = lines.take(2)
+        if (visibleLines.isEmpty()) return bitmap
+
+        val lineHeight = textPaint.textSize * 1.18f
+        val boxWidth = (visibleLines.maxOf { textPaint.measureText(it) } + textPaint.textSize * 0.9f)
+            .coerceAtMost(width * 0.94f)
+        val boxHeight = lineHeight * visibleLines.size + textPaint.textSize * 0.45f
+        val boxBottom = height * 0.9f
+        val box = RectF(
+            (width - boxWidth) / 2f,
+            boxBottom - boxHeight,
+            (width + boxWidth) / 2f,
+            boxBottom,
+        )
+        canvas.drawRoundRect(
+            box,
+            textPaint.textSize * 0.22f,
+            textPaint.textSize * 0.22f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(205, 8, 10, 15) },
+        )
+        val firstBaseline = box.top + textPaint.textSize * 0.95f
+        visibleLines.forEachIndexed { index, line ->
+            canvas.drawText(line, width / 2f, firstBaseline + index * lineHeight, textPaint)
+        }
+        return bitmap
+    }
+
     private fun renderOverlayBitmap(project: VideoProject, w: Int, h: Int): Bitmap? = try {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
@@ -438,13 +559,97 @@ object VideoExportEngine {
             "retro_sepia" -> {
                 canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color.argb((fxAlpha * 0.28f).toInt(), 217, 155, 78) })
             }
-            "neon_edge", "chromatic" -> {
+            "neon_edge" -> {
                 val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
                     strokeWidth = 18f
                     color = Color.argb((fxAlpha * 0.85f).toInt(), 0, 229, 196)
                 }
                 canvas.drawRect(9f, 9f, w - 9f, h - 9f, stroke)
+            }
+            "chromatic" -> {
+                val bandHeight = h * 0.008f
+                val red = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((fxAlpha * 0.16f).toInt(), 255, 59, 127)
+                }
+                val teal = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((fxAlpha * 0.16f).toInt(), 0, 229, 196)
+                }
+                canvas.drawRect(0f, h * 0.2f, w, h * 0.2f + bandHeight, red)
+                canvas.drawRect(0f, h * 0.72f, w, h * 0.72f + bandHeight, teal)
+            }
+            "prism_shift" -> {
+                val prism = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        0f,
+                        w.toFloat(),
+                        h.toFloat(),
+                        intArrayOf(
+                            Color.argb((fxAlpha * 0.18f).toInt(), 255, 59, 127),
+                            Color.TRANSPARENT,
+                            Color.argb((fxAlpha * 0.18f).toInt(), 0, 229, 196),
+                        ),
+                        null,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), prism)
+            }
+            "fire_rise" -> {
+                val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        h * 0.5f,
+                        0f,
+                        h.toFloat(),
+                        intArrayOf(Color.TRANSPARENT, Color.argb((fxAlpha * 0.22f).toInt(), 255, 77, 26)),
+                        null,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, h * 0.5f, w.toFloat(), h.toFloat(), glow)
+                for (index in 0..4) {
+                    val x = w * (0.16f + index * 0.17f)
+                    val base = h * 0.98f
+                    val tip = h * (0.61f + (index % 3) * 0.06f)
+                    val flame = Path().apply {
+                        moveTo(x - w * 0.07f, base)
+                        cubicTo(x - w * 0.02f, h * 0.8f, x - w * 0.04f, h * 0.7f, x, tip)
+                        cubicTo(x + w * 0.03f, h * 0.7f, x + w * 0.09f, h * 0.8f, x + w * 0.07f, base)
+                        close()
+                    }
+                    val flamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        alpha = (fxAlpha * 0.58f).toInt()
+                        shader = LinearGradient(
+                            x,
+                            tip,
+                            x,
+                            base,
+                            intArrayOf(Color.rgb(255, 224, 138), Color.rgb(255, 107, 26), Color.rgb(227, 38, 54)),
+                            null,
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    canvas.drawPath(flame, flamePaint)
+                }
+            }
+            "thunder" -> {
+                val bolt = Path().apply {
+                    moveTo(w * 0.62f, h * 0.08f)
+                    lineTo(w * 0.44f, h * 0.48f)
+                    lineTo(w * 0.56f, h * 0.48f)
+                    lineTo(w * 0.37f, h * 0.92f)
+                    lineTo(w * 0.68f, h * 0.39f)
+                    lineTo(w * 0.55f, h * 0.39f)
+                    close()
+                }
+                canvas.drawPath(
+                    bolt,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((fxAlpha * 0.8f).toInt(), 231, 243, 255)
+                    },
+                )
             }
             "rec_hud" -> {
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 59, 92) }

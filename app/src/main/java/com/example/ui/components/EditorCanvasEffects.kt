@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -284,6 +285,20 @@ fun VideoEffectOverlay(
                 )
             }
 
+            "chromatic" -> {
+                val shift = 3f + 8f * clamped
+                drawRect(
+                    color = Color(0xFFFF3B7F).copy(alpha = 0.16f * clamped),
+                    topLeft = Offset(shift, h * 0.2f),
+                    size = Size(w, 5f + 5f * clamped),
+                )
+                drawRect(
+                    color = Color(0xFF00E5C4).copy(alpha = 0.16f * clamped),
+                    topLeft = Offset(-shift, h * 0.72f),
+                    size = Size(w, 5f + 5f * clamped),
+                )
+            }
+
             "prism_shift" -> {
                 val ox = sin(phase * 3f) * 18f * clamped
                 drawRect(
@@ -306,6 +321,53 @@ fun VideoEffectOverlay(
                         )
                     ),
                 )
+            }
+
+            "fire_rise" -> {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color(0xFFFF4D1A).copy(alpha = 0.22f * clamped)),
+                        startY = h * 0.5f,
+                        endY = h,
+                    )
+                )
+                repeat(5) { index ->
+                    val x = w * (0.16f + index * 0.17f)
+                    val sway = sin(phase * 2.4f + index) * w * 0.025f
+                    val base = h * 0.98f
+                    val tip = h * (0.61f + (index % 3) * 0.06f)
+                    val flame = Path().apply {
+                        moveTo(x - w * 0.07f, base)
+                        quadraticTo(x - w * 0.02f, h * 0.8f, x + sway, tip)
+                        quadraticTo(x + w * 0.09f, h * 0.8f, x + w * 0.07f, base)
+                        close()
+                    }
+                    drawPath(
+                        path = flame,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFFFFE08A), Color(0xFFFF6B1A), Color(0xFFE32636)),
+                            startY = tip,
+                            endY = base,
+                        ),
+                        alpha = 0.58f * clamped,
+                    )
+                }
+            }
+
+            "thunder" -> {
+                val flash = 0.12f + 0.12f * abs(sin(phase * 2.2f))
+                drawRect(color = Color(0xFF9CCBFF).copy(alpha = flash * clamped))
+                val bolt = Path().apply {
+                    moveTo(w * 0.62f, h * 0.08f)
+                    lineTo(w * 0.44f, h * 0.48f)
+                    lineTo(w * 0.56f, h * 0.48f)
+                    lineTo(w * 0.37f, h * 0.92f)
+                    lineTo(w * 0.68f, h * 0.39f)
+                    lineTo(w * 0.55f, h * 0.39f)
+                    close()
+                }
+                drawPath(bolt, Color(0xFFE7F3FF).copy(alpha = 0.8f * clamped))
+                drawPath(bolt, Color(0xFF60A5FA).copy(alpha = 0.45f * clamped), style = Stroke(width = 5f))
             }
 
             "cyber_grid" -> {
@@ -486,19 +548,6 @@ fun VideoEffectOverlay(
                         center = Offset(sx, sy),
                     )
                 }
-            }
-
-            "chromatic" -> {
-                drawRect(
-                    color = Color(0xFFFF3B7F).copy(alpha = 0.35f * clamped),
-                    style = Stroke(width = 8f),
-                )
-                drawRect(
-                    color = Color(0xFF00E5C4).copy(alpha = 0.35f * clamped),
-                    topLeft = Offset(4f, 4f),
-                    size = Size((w - 8f).coerceAtLeast(0f), (h - 8f).coerceAtLeast(0f)),
-                    style = Stroke(width = 4f),
-                )
             }
 
             "neon_edge" -> {

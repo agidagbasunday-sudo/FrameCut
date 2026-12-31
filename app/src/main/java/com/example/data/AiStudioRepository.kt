@@ -168,12 +168,14 @@ class AiStudioRepository {
             }
             text(
                 buildString {
-                    appendLine("Generate a crisp, creator-ready automatic video transcript and subtitle cues.")
+                    appendLine("Generate crisp, editable subtitle suggestions for this video.")
                     appendLine("Video title: ${project.title}")
                     appendLine("Trimmed duration: ${durationSec}s | Aspect ratio: ${project.aspectRatio}")
                     appendLine("Color filter: ${StudioCatalog.filterById(project.filterId).label} | Resolution: ${project.resolution}")
                     if (spokenNotes.isNotBlank()) {
-                        appendLine("Recorded voiceover / dictation notes: $spokenNotes")
+                        appendLine("Use these dictated dialogue notes as the authoritative spoken words: $spokenNotes")
+                    } else {
+                        appendLine("No dialogue transcript was provided. Write scene-based caption suggestions and do not present invented words as verbatim speech.")
                     }
                     appendLine("Produce 4 concise subtitle cues spanning 00:00 to ${formatMmSs(durationSec * 1000L)}, a punchy hookLine, fullText joining the cues with timestamps, and 4 hashtags starting with #.")
                 }

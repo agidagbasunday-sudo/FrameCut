@@ -398,7 +398,7 @@ private fun FrameCutShell(
 
                         FrameCutTab.REACT -> ReactScreen(
                             activeProject = selectedProject,
-                            onSaveReactionToEditor = { title, sourceUri, duration, overlayUri, overlayMask, thumbPath, aspect ->
+                            onSaveReactionToEditor = { title, sourceUri, duration, overlayUri, overlayMask, thumbPath, aspect, overlayScale, overlayX, overlayY ->
                                 viewModel.createProjectFromImport(
                                     title = title,
                                     sourceUri = sourceUri,
@@ -410,6 +410,9 @@ private fun FrameCutShell(
                                     isUserImported = !sourceUri.isNullOrBlank(),
                                     overlayUri = overlayUri,
                                     overlayMask = overlayMask,
+                                    overlayScale = overlayScale,
+                                    overlayX = overlayX,
+                                    overlayY = overlayY,
                                     onCreated = { currentTab = FrameCutTab.EDITOR },
                                 )
                             },

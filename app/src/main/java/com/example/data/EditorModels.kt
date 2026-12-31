@@ -188,7 +188,7 @@ data class StabilizerLevelPreset(
 object EditorCatalog {
     val aspectRatios = listOf("9:16", "16:9", "1:1", "4:5", "21:9")
 
-    val effectCategories = listOf("All", "Retro", "Glitch", "Light", "Motion", "Frame")
+    val effectCategories = listOf("All", "Retro", "Glitch", "Light", "Motion", "Weather", "Frame")
 
     val sfxCategories = listOf("All", "Whoosh", "Pop", "Impact", "UI", "Accent")
 
@@ -397,6 +397,8 @@ object EditorCatalog {
         VideoEffectPreset("speed_lines", "Anime Lines", "ZOOM", "Motion"),
         VideoEffectPreset("rain_streaks", "Rain", "RAIN", "Motion"),
         VideoEffectPreset("snow_drift", "Snowfall", "SNOW", "Motion"),
+        VideoEffectPreset("fire_rise", "Fire Rise", "FIRE", "Weather"),
+        VideoEffectPreset("thunder", "Thunder", "BOLT", "Weather"),
         // Frame & Cinema
         VideoEffectPreset("vignette_glow", "Vignette", "CINE", "Frame"),
         VideoEffectPreset("neon_edge", "Neon Frame", "NEON", "Frame"),
