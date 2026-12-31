@@ -14,15 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.Sensors
-import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,44 +39,57 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.authStateFlow
 import com.example.core.configureAppCheck
+import com.example.core.signOut
 import com.example.data.AiStudioRepository
+import com.example.data.FrameCutRepository
 import com.example.data.LocalStudioStore
+import com.example.data.ProjectStatus
+import com.example.data.StudioSettingsStore
+import com.example.data.UiState
 import com.example.data.VideoProject
 import com.example.ui.FrameCutViewModel
-import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BackgroundRemoverScreen
 import com.example.ui.screens.EditorScreen
-import com.example.ui.screens.LiveScreen
 import com.example.ui.screens.ReactScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StudioScreen
-import com.example.ui.theme.ElectricCoral
 import com.example.ui.theme.FrameCutTheme
-import com.example.ui.theme.LuminousTeal
+import com.example.ui.theme.PrimaryAccent
+import com.example.ui.theme.SecondaryAccent
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Mandatory: Configure App Check with launch intent before any UI, ViewModels, or Firebase AI calls
+        // Mandatory: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -90,12 +101,41 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = StudioVoid,
                 ) {
-                    FrameCutShell(
-                        currentUserId = LocalStudioStore.LOCAL_UID,
-                        userDisplayName = "Creator",
-                    )
+                    FrameCutAppRoot()
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FrameCutAppRoot() {
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val user = currentUser
+    var showAuthOverlay by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(user?.uid) {
+        if (user != null) showAuthOverlay = false
+    }
+
+    val sessionKey = user?.uid ?: "guest"
+    if (showAuthOverlay && user == null) {
+        AuthScreen(
+            onAuthSuccess = { showAuthOverlay = false },
+            onSkip = { showAuthOverlay = false },
+        )
+    } else {
+        key(sessionKey) {
+            FrameCutShell(
+                currentUserId = user?.uid ?: LocalStudioStore.LOCAL_UID,
+                isSignedIn = user != null,
+                userDisplayName = user?.displayName?.takeIf { it.isNotBlank() }
+                    ?: user?.email?.substringBefore('@')
+                    ?: "Local Creator",
+                userEmail = user?.email.orEmpty(),
+                onOpenSignIn = { showAuthOverlay = true },
+            )
         }
     }
 }
@@ -106,27 +146,40 @@ private enum class FrameCutTab(
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
-    STUDIO(R.string.nav_studio, Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary, "nav_studio"),
+    STUDIO(R.string.nav_studio, Icons.Rounded.Home, Icons.Outlined.Home, "nav_studio"),
     EDITOR(R.string.nav_editor, Icons.Rounded.MovieCreation, Icons.Outlined.MovieCreation, "nav_editor"),
     REACT(R.string.nav_react, Icons.Rounded.Videocam, Icons.Outlined.Videocam, "nav_react"),
-    LIVE(R.string.nav_live, Icons.Rounded.Sensors, Icons.Outlined.Sensors, "nav_live"),
-    ANALYTICS(R.string.nav_analytics, Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_analytics"),
+    SETTINGS(R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"),
 }
 
 @Composable
 private fun FrameCutShell(
     currentUserId: String,
+    isSignedIn: Boolean,
     userDisplayName: String,
+    userEmail: String,
+    onOpenSignIn: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val viewModel: FrameCutViewModel = viewModel(
-        key = currentUserId,
+        key = if (isSignedIn) currentUserId else "guest",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
+                val cloudRepo = if (isSignedIn) {
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    val db = FirebaseFirestore.getInstance(databaseId)
+                    FrameCutRepository(db)
+                } else {
+                    null
+                }
                 FrameCutViewModel(
                     localStore = LocalStudioStore(app),
+                    cloudRepository = cloudRepo,
+                    settingsStore = StudioSettingsStore(app),
                     aiRepository = AiStudioRepository(),
                     currentUserId = currentUserId,
                     userDisplayName = userDisplayName,
@@ -136,14 +189,14 @@ private fun FrameCutShell(
     )
 
     val projectsState by viewModel.projectsState.collectAsStateWithLifecycle()
-    val analyticsState by viewModel.analyticsState.collectAsStateWithLifecycle()
-    val liveMessagesState by viewModel.liveMessagesState.collectAsStateWithLifecycle()
+    val settings by viewModel.settingsState.collectAsStateWithLifecycle()
     val selectedProject by viewModel.selectedProject.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+    val lastBackupError by viewModel.lastBackupError.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val transcriptState by viewModel.transcriptState.collectAsStateWithLifecycle()
     val captionState by viewModel.captionState.collectAsStateWithLifecycle()
-    val insightsState by viewModel.insightsState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(FrameCutTab.STUDIO) }
     var showBgRemover by rememberSaveable { mutableStateOf(false) }
@@ -162,6 +215,7 @@ private fun FrameCutShell(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(StudioVoid)) {
         val useRail = maxWidth >= 700.dp
+        val hideAppNav = showBgRemover || (currentTab == FrameCutTab.EDITOR && selectedProject != null)
 
         Scaffold(
             containerColor = StudioVoid,
@@ -172,12 +226,12 @@ private fun FrameCutShell(
                         snackbarData = data,
                         containerColor = StudioSurfaceHigh,
                         contentColor = TextPrimary,
-                        actionColor = LuminousTeal,
+                        actionColor = SecondaryAccent,
                     )
                 }
             },
             bottomBar = {
-                if (!useRail && !showBgRemover) {
+                if (!useRail && !hideAppNav) {
                     NavigationBar(
                         containerColor = StudioSurface,
                         contentColor = TextPrimary,
@@ -201,11 +255,11 @@ private fun FrameCutShell(
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = ElectricCoral,
-                                    selectedTextColor = ElectricCoral,
+                                    selectedIconColor = PrimaryAccent,
+                                    selectedTextColor = PrimaryAccent,
                                     unselectedIconColor = TextSecondary,
                                     unselectedTextColor = TextSecondary,
-                                    indicatorColor = ElectricCoral.copy(alpha = 0.16f),
+                                    indicatorColor = PrimaryAccent.copy(alpha = 0.2f),
                                 ),
                                 modifier = Modifier.testTag(tab.testTag),
                             )
@@ -219,7 +273,7 @@ private fun FrameCutShell(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (useRail && !showBgRemover) {
+                if (useRail && !hideAppNav) {
                     NavigationRail(containerColor = StudioSurface) {
                         FrameCutTab.entries.forEach { tab ->
                             val selected = currentTab == tab
@@ -235,11 +289,11 @@ private fun FrameCutShell(
                                 },
                                 label = { Text(label) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = ElectricCoral,
-                                    selectedTextColor = ElectricCoral,
+                                    selectedIconColor = PrimaryAccent,
+                                    selectedTextColor = PrimaryAccent,
                                     unselectedIconColor = TextSecondary,
                                     unselectedTextColor = TextSecondary,
-                                    indicatorColor = ElectricCoral.copy(alpha = 0.16f),
+                                    indicatorColor = PrimaryAccent.copy(alpha = 0.2f),
                                 ),
                                 modifier = Modifier.testTag(tab.testTag),
                             )
@@ -269,7 +323,12 @@ private fun FrameCutShell(
                         FrameCutTab.STUDIO -> StudioScreen(
                             userDisplayName = userDisplayName,
                             projectsState = projectsState,
+                            defaultAspectRatio = settings.defaultAspectRatio,
+                            defaultResolution = settings.defaultResolution,
+                            defaultFps = settings.defaultFps,
                             isSyncing = isSyncing,
+                            isSignedIn = isSignedIn,
+                            onOpenSignIn = onOpenSignIn,
                             onOpenEditor = { proj ->
                                 viewModel.selectProject(proj)
                                 currentTab = FrameCutTab.EDITOR
@@ -279,6 +338,7 @@ private fun FrameCutShell(
                                 bgRemoverTargetProject = null
                                 showBgRemover = true
                             },
+                            onOpenSettings = { currentTab = FrameCutTab.SETTINGS },
                             onCreateProject = { title, uri, key, duration, aspect, thumbPath ->
                                 viewModel.createProjectFromImport(
                                     title = title,
@@ -318,13 +378,16 @@ private fun FrameCutShell(
                             onNotice = { viewModel.showNotice(it) },
                             onCreateDefaultProject = {
                                 viewModel.createProjectFromImport(
-                                    title = "New 4K Edit",
+                                    title = "New Project",
                                     sourceUri = null,
                                     thumbnailKey = "",
                                     durationMs = 20000L,
-                                    aspectRatio = "9:16",
+                                    aspectRatio = settings.defaultAspectRatio,
                                 )
                             },
+                            onBack = { currentTab = FrameCutTab.STUDIO },
+                            decoderFallbackEnabled = settings.decoderFallbackEnabled,
+                            hapticsEnabled = settings.hapticsEnabled,
                         )
 
                         FrameCutTab.REACT -> ReactScreen(
@@ -347,29 +410,36 @@ private fun FrameCutShell(
                             onNotice = { viewModel.showNotice(it) },
                         )
 
-                        FrameCutTab.LIVE -> LiveScreen(
-                            userDisplayName = userDisplayName,
-                            messagesState = liveMessagesState,
-                            onSendMessage = { sender, platform, text ->
-                                viewModel.sendLiveChatMessage(sender, platform, text)
-                            },
-                            onTogglePin = { msgId, pinned ->
-                                viewModel.togglePinMessage(msgId, pinned)
-                            },
-                            onSaveLiveSession = { title, peak, likes, chats ->
-                                viewModel.recordLiveSessionAnalytics(title, peak, likes, chats)
-                            },
-                            onNotice = { viewModel.showNotice(it) },
-                        )
-
-                        FrameCutTab.ANALYTICS -> AnalyticsScreen(
-                            analyticsState = analyticsState,
-                            insightsState = insightsState,
-                            onGenerateInsights = { recs -> viewModel.generateAnalyticsInsights(recs) },
-                            onUpdateMetrics = { id, v, l, c, s, w ->
-                                viewModel.updateAnalytics(id, v, l, c, s, w)
-                            },
-                        )
+                        FrameCutTab.SETTINGS -> {
+                            val list = (projectsState as? UiState.Success)?.data.orEmpty()
+                            val exported = list.count {
+                                it.safeStatus() == ProjectStatus.EXPORTED || it.safeStatus() == ProjectStatus.PUBLISHED
+                            }
+                            SettingsScreen(
+                                settings = settings,
+                                projectCount = list.size,
+                                exportedCount = exported,
+                                projectsJsonSizeBytes = viewModel.projectsJsonSizeBytes(),
+                                userDisplayName = userDisplayName,
+                                userEmail = userEmail,
+                                isSignedIn = isSignedIn,
+                                cloudSyncStatus = cloudSyncStatus,
+                                isSyncing = isSyncing,
+                                lastBackupError = lastBackupError,
+                                onSignInClick = onOpenSignIn,
+                                onBackupAllNow = { viewModel.backupAllProjectsToCloud() },
+                                onSignOut = {
+                                    signOut(
+                                        credentialManager = CredentialManager.create(context),
+                                        scope = scope,
+                                    )
+                                },
+                                onUpdateSettings = { transform -> viewModel.updateSettings(transform) },
+                                onResetSettings = { viewModel.resetSettings() },
+                                onDeleteAllProjects = { viewModel.clearAllProjects() },
+                                onNotice = { viewModel.showNotice(it) },
+                            )
+                        }
                     }
                 }
             }

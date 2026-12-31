@@ -138,6 +138,95 @@ object AudioSynthGenerator {
         Uri.fromFile(file).toString()
     }
 
+    suspend fun getOrCreateSfxUri(
+        context: Context,
+        sfx: SfxPreset,
+    ): String = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "studio_sfx").apply { mkdirs() }
+        val file = File(dir, "sfx_${sfx.id}_v1.wav")
+        if (file.exists() && file.length() > 1024L) {
+            return@withContext Uri.fromFile(file).toString()
+        }
+
+        val totalSamples = (sfx.durationSec.coerceIn(0.12f, 3.0f) * SAMPLE_RATE).toInt()
+        val pcm = ShortArray(totalSamples)
+
+        for (i in 0 until totalSamples) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val progress = i.toDouble() / totalSamples.coerceAtLeast(1)
+            val s = when (sfx.id) {
+                "whoosh" -> {
+                    val env = sin(PI * progress).let { it * it }
+                    val sweep = sin(2.0 * PI * (180.0 + 950.0 * progress) * t) * 0.16
+                    (pseudoNoise(i * 7 + 3) * 0.55 + sweep) * env
+                }
+                "whip" -> {
+                    val env = exp(-t * 10.0) * sin(PI * progress)
+                    val tone = sin(2.0 * PI * (2400.0 - 1900.0 * progress) * t) * 0.35
+                    (pseudoNoise(i * 11 + 5) * 0.45 + tone) * env * 1.4
+                }
+                "riser" -> {
+                    val env = (progress * progress) * (1.0 - (progress - 0.94).coerceAtLeast(0.0) / 0.06)
+                    val freq = 110.0 + 1650.0 * (progress * progress)
+                    (sin(2.0 * PI * freq * t) * 0.42 + pseudoNoise(i * 3) * 0.25) * env
+                }
+                "pop" -> {
+                    val env = exp(-t * 28.0)
+                    val freq = 220.0 + 520.0 * exp(-t * 36.0)
+                    sin(2.0 * PI * freq * t) * env * 0.85
+                }
+                "bubble" -> {
+                    val env = sin(PI * progress) * exp(-t * 10.0)
+                    val freq = 320.0 + 680.0 * progress
+                    sin(2.0 * PI * freq * t) * env * 0.9
+                }
+                "ding" -> {
+                    val env = exp(-t * 4.5)
+                    (sin(2.0 * PI * 1318.5 * t) * 0.65 + sin(2.0 * PI * 2637.0 * t) * 0.25) * env
+                }
+                "chime" -> {
+                    val env = exp(-t * 3.8)
+                    val note = when {
+                        progress < 0.25 -> 1046.5
+                        progress < 0.5 -> 1318.5
+                        progress < 0.75 -> 1568.0
+                        else -> 2093.0
+                    }
+                    (sin(2.0 * PI * note * t) + 0.3 * sin(2.0 * PI * note * 2.0 * t)) * env * 0.55
+                }
+                "boom" -> {
+                    val env = exp(-t * 3.6)
+                    val freq = 42.0 + 110.0 * exp(-t * 18.0)
+                    tanh(sin(2.0 * PI * freq * t) * env * 2.1) * 0.85
+                }
+                "bass_drop" -> {
+                    val env = exp(-t * 2.2)
+                    val freq = 180.0 * exp(-t * 3.5) + 34.0
+                    tanh(sin(2.0 * PI * freq * t) * 1.9) * env * 0.88
+                }
+                "click" -> {
+                    val env = exp(-t * 58.0)
+                    (pseudoNoise(i * 19) * 0.5 + sin(2.0 * PI * 2400.0 * t) * 0.45) * env
+                }
+                "shutter" -> {
+                    val first = if (t < 0.06) exp(-t * 60.0) else 0.0
+                    val second = if (t in 0.08..0.18) exp(-(t - 0.08) * 55.0) else 0.0
+                    (pseudoNoise(i * 13) * 0.7 + sin(2.0 * PI * 900.0 * t) * 0.25) * (first + second * 0.8)
+                }
+                else -> { // glitch_zap
+                    val env = exp(-t * 8.5)
+                    val step = ((t * 60.0).toInt() % 5) + 1
+                    (sin(2.0 * PI * (180.0 * step) * t) * 0.5 + pseudoNoise(i * 29) * 0.35) * env
+                }
+            }
+            val limited = tanh(s * 1.15)
+            pcm[i] = (limited.coerceIn(-0.98, 0.98) * 32767.0).toInt().toShort()
+        }
+
+        writeWav(file, pcm, SAMPLE_RATE, channels = 1)
+        Uri.fromFile(file).toString()
+    }
+
     private fun chordProfileFor(id: String): DoubleArray = when (id) {
         "lofi_drift" -> doubleArrayOf(174.61, 164.81, 146.83, 130.81) // F - Em - Dm - C
         "phonk_drop" -> doubleArrayOf(110.00, 110.00, 130.81, 98.00)  // Am - Am - C - G

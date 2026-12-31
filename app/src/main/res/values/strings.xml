@@ -1,26 +1,29 @@
 <resources>
     <string name="app_name">FrameCut</string>
-    <string name="tagline">Edit, react, upscale to 4K, and go live everywhere.</string>
+    <string name="tagline">Edit, cut, grade, and export crisp video — securely backed up to your Google account.</string>
     <string name="sign_in_google">Sign in with Google</string>
-    <string name="default_web_client_id" translatable="false"></string>
     <string name="nav_studio">Studio</string>
     <string name="nav_editor">Editor</string>
-    <string name="nav_react">React</string>
-    <string name="nav_live">Live</string>
-    <string name="nav_analytics">Analytics</string>
+    <string name="nav_react">Record</string>
+    <string name="nav_settings">Settings</string>
     <string name="cd_app_logo">FrameCut logo</string>
     <string name="cd_project_thumbnail">Project thumbnail</string>
     <string name="cd_camera_preview">Live camera preview</string>
     <string name="cd_flip_camera">Flip camera</string>
     <string name="cd_toggle_mic">Toggle microphone</string>
     <string name="cd_play_pause">Play or pause preview</string>
-    <string name="cd_cloud_sync">Save project</string>
+    <string name="cd_cloud_sync">Back up project</string>
     <string name="cd_sign_out">Sign out</string>
     <string name="cd_delete_project">Delete project</string>
     <string name="cd_import_video">Import video</string>
-    <string name="cd_send_message">Send live chat message</string>
+    <string name="cd_settings">Open settings</string>
     <string name="bg_remover_title">Background Remover</string>
     <string name="cd_bg_remover_back">Back</string>
     <string name="cd_pick_image">Pick image from gallery</string>
     <string name="cd_bg_remover_preview">Background removal preview</string>
+    <string name="auth_backup_note">Projects, timeline edits, grades, audio EQ, overlays, and captions are securely isolated to your account in Firestore.</string>
+    <string name="settings_cloud_title">Account &amp; Cloud Backup</string>
+    <string name="settings_cloud_subtitle">Projects and edits sync privately via Firebase Firestore</string>
+    <string name="settings_backup_all">Back Up All</string>
+    <string name="settings_sign_out">Sign Out</string>
 </resources>

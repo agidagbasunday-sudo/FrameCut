@@ -8,75 +8,142 @@ import com.example.data.AiCaptionResult
 import com.example.data.AiStudioRepository
 import com.example.data.AiTaskState
 import com.example.data.AiTranscriptResult
-import com.example.data.AnalyticsRecord
 import com.example.data.FrameCutRepository
-import com.example.data.LiveChatMessage
 import com.example.data.LocalStudioStore
 import com.example.data.ProjectStatus
 import com.example.data.PublishPlatform
+import com.example.data.StudioSettings
+import com.example.data.StudioSettingsStore
+import com.example.data.TimelineClip
 import com.example.data.UiState
 import com.example.data.VideoProject
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class CloudSyncStatus(val label: String) {
+    SYNCED("Backed up"),
+    SYNCING("Backing up…"),
+    OFFLINE("Local only"),
+    ERROR("Sync issue"),
+}
+
 class FrameCutViewModel(
     private val localStore: LocalStudioStore,
+    private val cloudRepository: FrameCutRepository?,
+    private val settingsStore: StudioSettingsStore,
     private val aiRepository: AiStudioRepository,
-    val currentUserId: String = LocalStudioStore.LOCAL_UID,
-    val userDisplayName: String = "Creator",
+    val currentUserId: String,
+    val userDisplayName: String,
 ) : ViewModel() {
 
-    val projectsState: StateFlow<UiState<List<VideoProject>>> =
-        localStore.observeProjects()
-            .map<List<VideoProject>, UiState<List<VideoProject>>> { UiState.Success(it) }
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Error observing projects", error)
-                emit(UiState.Error(error.message ?: "Failed to load projects."))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-                initialValue = UiState.Loading,
-            )
+    private val isCloudEnabled: Boolean get() = cloudRepository != null
 
-    val analyticsState: StateFlow<UiState<List<AnalyticsRecord>>> =
-        localStore.observeAnalytics()
-            .map<List<AnalyticsRecord>, UiState<List<AnalyticsRecord>>> { UiState.Success(it) }
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Error observing analytics", error)
-                emit(UiState.Error(error.message ?: "Failed to load analytics."))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-                initialValue = UiState.Loading,
-            )
+    private val _cloudSyncStatus = MutableStateFlow(
+        if (cloudRepository != null) CloudSyncStatus.SYNCING else CloudSyncStatus.OFFLINE
+    )
+    val cloudSyncStatus: StateFlow<CloudSyncStatus> = _cloudSyncStatus.asStateFlow()
 
-    val liveMessagesState: StateFlow<UiState<List<LiveChatMessage>>> =
-        localStore.observeMessages()
-            .map<List<LiveChatMessage>, UiState<List<LiveChatMessage>>> { UiState.Success(it) }
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Error observing live chat", error)
-                emit(UiState.Error(error.message ?: "Failed to load live chat."))
-            }
-            .stateIn(
+    private val _lastBackupError = MutableStateFlow<String?>(null)
+    val lastBackupError: StateFlow<String?> = _lastBackupError.asStateFlow()
+
+    /**
+     * When signed out (cloudRepository == null), emits pure local device projects with zero
+     * Firestore listeners or network calls. When signed in, merges real-time Firestore cloud
+     * backups with local device-only paths and unsynced local drafts.
+     */
+    val projectsState: StateFlow<UiState<List<VideoProject>>> = run {
+        val repo = cloudRepository
+        if (repo == null) {
+            localStore.observeProjects()
+                .map<List<VideoProject>, UiState<List<VideoProject>>> { localList ->
+                    _cloudSyncStatus.value = CloudSyncStatus.OFFLINE
+                    UiState.Success(localList)
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                    initialValue = UiState.Loading,
+                )
+        } else {
+            val cloudProjectsFlow = repo.observeProjects(currentUserId)
+                .map<List<VideoProject>, UiState<List<VideoProject>>> { projects ->
+                    _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                    _lastBackupError.value = null
+                    UiState.Success(projects)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud projects", rootError)
+                    _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                    _lastBackupError.value = rootError.localizedMessage ?: "Cloud sync unavailable."
+                    emit(UiState.Error(rootError.localizedMessage ?: "Cloud sync unavailable."))
+                }
+
+            combine(cloudProjectsFlow, localStore.observeProjects()) { cloudState, localList ->
+                when (cloudState) {
+                    is UiState.Success -> {
+                        val localById = localList.associateBy { it.id }
+                        val mergedCloud = cloudState.data.map { remote ->
+                            val local = localById[remote.id]
+                            if (local != null) {
+                                remote.copy(
+                                    thumbnailPath = local.thumbnailPath ?: remote.thumbnailPath,
+                                    exportedVideoPath = local.exportedVideoPath ?: remote.exportedVideoPath,
+                                    clips = remote.clips.mapIndexed { idx, rc ->
+                                        val lc = local.clips.firstOrNull { it.id == rc.id } ?: local.clips.getOrNull(idx)
+                                        if (lc != null && rc.thumbnailPath.isNullOrBlank()) {
+                                            rc.copy(thumbnailPath = lc.thumbnailPath)
+                                        } else rc
+                                    },
+                                )
+                            } else remote
+                        }
+                        val cloudIds = mergedCloud.mapTo(mutableSetOf()) { it.id }
+                        val unsyncedLocal = localList.filter { it.id.isNotBlank() && it.id !in cloudIds && it.id.startsWith("local_") }
+                        UiState.Success(unsyncedLocal + mergedCloud)
+                    }
+
+                    is UiState.Error -> {
+                        if (localList.isNotEmpty()) {
+                            UiState.Success(localList)
+                        } else {
+                            cloudState
+                        }
+                    }
+
+                    UiState.Loading -> {
+                        if (localList.isNotEmpty()) {
+                            UiState.Success(localList)
+                        } else {
+                            UiState.Loading
+                        }
+                    }
+                }
+            }.stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
                 initialValue = UiState.Loading,
             )
+        }
+    }
+
+    val settingsState: StateFlow<StudioSettings> = settingsStore.settings
 
     private val _selectedProject = MutableStateFlow<VideoProject?>(null)
     val selectedProject: StateFlow<VideoProject?> = _selectedProject.asStateFlow()
@@ -93,9 +160,6 @@ class FrameCutViewModel(
     private val _captionState = MutableStateFlow<AiTaskState<AiCaptionResult>>(AiTaskState.Idle)
     val captionState: StateFlow<AiTaskState<AiCaptionResult>> = _captionState.asStateFlow()
 
-    private val _insightsState = MutableStateFlow<AiTaskState<String>>(AiTaskState.Idle)
-    val insightsState: StateFlow<AiTaskState<String>> = _insightsState.asStateFlow()
-
     private var autoSaveJob: Job? = null
 
     fun selectProject(project: VideoProject) {
@@ -104,15 +168,101 @@ class FrameCutViewModel(
         _captionState.value = AiTaskState.Idle
     }
 
+    fun updateSettings(transform: (StudioSettings) -> StudioSettings) {
+        settingsStore.update(transform)
+    }
+
+    fun resetSettings() {
+        settingsStore.resetDefaults()
+        _bannerMessage.value = "Settings reset to studio defaults."
+    }
+
+    fun clearAllProjects() {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val repo = cloudRepository
+            if (repo == null) {
+                localStore.clearAllProjects()
+                _selectedProject.value = null
+                _isSyncing.value = false
+                _cloudSyncStatus.value = CloudSyncStatus.OFFLINE
+                _bannerMessage.value = "All local projects deleted."
+                return@launch
+            }
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            val cloudResult = repo.deleteAllProjects()
+            localStore.clearAllProjects()
+            _selectedProject.value = null
+            _isSyncing.value = false
+            cloudResult.onSuccess {
+                _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                _bannerMessage.value = "All projects deleted from device and cloud."
+            }.onFailure { err ->
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                _bannerMessage.value = err.localizedMessage ?: "Cleared local projects; cloud delete failed."
+            }
+        }
+    }
+
+    fun backupAllProjectsToCloud() {
+        val repo = cloudRepository
+        if (repo == null) {
+            _bannerMessage.value = "Sign in with Google to enable cloud backup."
+            return
+        }
+        val currentProjects = (projectsState.value as? UiState.Success)?.data.orEmpty()
+        if (currentProjects.isEmpty()) {
+            _bannerMessage.value = "No projects to back up yet."
+            return
+        }
+        viewModelScope.launch {
+            _isSyncing.value = true
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            var backedUp = 0
+            var failed = 0
+            for (proj in currentProjects) {
+                val res = repo.upsertProjectBackup(proj.copy(status = ProjectStatus.SYNCED.name))
+                res.onSuccess { synced ->
+                    localStore.updateProject(synced)
+                    backedUp++
+                }.onFailure {
+                    failed++
+                }
+            }
+            _isSyncing.value = false
+            if (failed == 0) {
+                _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                _lastBackupError.value = null
+                _bannerMessage.value = "Backed up $backedUp project${if (backedUp == 1) "" else "s"} to Firestore."
+            } else {
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                _bannerMessage.value = "Backed up $backedUp; $failed failed. Check connection and retry."
+            }
+        }
+    }
+
+    fun projectsJsonSizeBytes(): Long = localStore.projectsFileSizeBytes()
+
     fun updateDraft(transform: (VideoProject) -> VideoProject) {
         val current = _selectedProject.value ?: return
         val updated = transform(current)
         _selectedProject.value = updated
-        if (updated.id.isNotBlank()) {
+        if (settingsState.value.autoSaveEnabled && updated.id.isNotBlank()) {
             autoSaveJob?.cancel()
             autoSaveJob = viewModelScope.launch {
-                delay(450L)
+                delay(700L)
                 localStore.updateProject(updated)
+                val repo = cloudRepository ?: return@launch
+                _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+                repo.upsertProjectBackup(updated)
+                    .onSuccess {
+                        _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                        _lastBackupError.value = null
+                    }
+                    .onFailure { err ->
+                        _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                        _lastBackupError.value = err.localizedMessage
+                    }
             }
         }
     }
@@ -129,8 +279,6 @@ class FrameCutViewModel(
         _bannerMessage.value = message
     }
 
-
-
     fun createProjectFromImport(
         title: String,
         sourceUri: String?,
@@ -144,11 +292,12 @@ class FrameCutViewModel(
         overlayMask: String = "rounded",
         onCreated: (VideoProject) -> Unit = {},
     ) {
+        val prefs = settingsState.value
         viewModelScope.launch {
             _isSyncing.value = true
             val initialClips = if (!sourceUri.isNullOrBlank()) {
                 listOf(
-                    com.example.data.TimelineClip(
+                    TimelineClip(
                         id = "clip_${System.currentTimeMillis()}_0",
                         sourceUri = sourceUri,
                         title = title,
@@ -159,7 +308,9 @@ class FrameCutViewModel(
                     )
                 )
             } else emptyList()
+            val repo = cloudRepository
             val draft = VideoProject(
+                userId = currentUserId,
                 title = title,
                 sourceUri = sourceUri,
                 thumbnailKey = thumbnailKey,
@@ -167,13 +318,14 @@ class FrameCutViewModel(
                 durationMs = durationMs,
                 trimStartMs = 0L,
                 trimEndMs = durationMs,
-                aspectRatio = aspectRatio,
+                aspectRatio = aspectRatio.ifBlank { prefs.defaultAspectRatio },
                 filterId = "original",
-                transitionId = if (reactionProject) "cut" else "crossfade",
-                resolution = "1080p",
-                upscaleEnabled = false,
-                fps = 60L,
-                status = ProjectStatus.DRAFT.name,
+                transitionId = if (reactionProject) "cut" else prefs.defaultTransitionId,
+                resolution = prefs.defaultResolution,
+                upscaleEnabled = prefs.defaultResolution == "4K",
+                fps = prefs.defaultFps,
+                showGuides = prefs.showGuidesByDefault,
+                status = if (repo != null) ProjectStatus.SYNCED.name else ProjectStatus.DRAFT.name,
                 reactionProject = reactionProject,
                 clipCount = initialClips.size.coerceAtLeast(1).toLong(),
                 clips = initialClips,
@@ -184,14 +336,44 @@ class FrameCutViewModel(
                 overlayY = 0.28,
                 isUserImported = isUserImported,
             )
-            val result = localStore.createProject(draft)
-            _isSyncing.value = false
-            result.onSuccess { created ->
-                _selectedProject.value = created
-                _bannerMessage.value = "Saved \"${created.title}\" to Studio."
-                onCreated(created)
-            }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Could not save project."
+
+            if (repo == null) {
+                val localRes = localStore.createProject(draft)
+                _isSyncing.value = false
+                localRes.onSuccess { saved ->
+                    _selectedProject.value = saved
+                    _cloudSyncStatus.value = CloudSyncStatus.OFFLINE
+                    _bannerMessage.value = "\"${saved.title}\" created on device."
+                    onCreated(saved)
+                }.onFailure { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Could not save project."
+                }
+                return@launch
+            }
+
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            val cloudResult = repo.createProject(draft)
+            val savedProject = cloudResult.getOrNull() ?: run {
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                localStore.createProject(draft.copy(status = ProjectStatus.DRAFT.name)).getOrNull()
+            }
+            if (savedProject != null) {
+                if (cloudResult.isSuccess) {
+                    _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                    _lastBackupError.value = null
+                    localStore.createProject(savedProject)
+                }
+                _selectedProject.value = savedProject
+                _bannerMessage.value = if (cloudResult.isSuccess) {
+                    "\"${savedProject.title}\" saved & backed up to cloud."
+                } else {
+                    "\"${savedProject.title}\" saved locally. Cloud backup pending."
+                }
+                _isSyncing.value = false
+                onCreated(savedProject)
+            } else {
+                _isSyncing.value = false
+                _bannerMessage.value = cloudResult.exceptionOrNull()?.localizedMessage ?: "Could not save project."
             }
         }
     }
@@ -202,45 +384,81 @@ class FrameCutViewModel(
         title: String,
         onDone: (VideoProject) -> Unit = {},
     ) {
+        val prefs = settingsState.value
         viewModelScope.launch {
             _isSyncing.value = true
-            val saved = if (targetProject != null && targetProject.id.isNotBlank()) {
-                val updated = targetProject.copy(
+            val repo = cloudRepository
+            val target = if (targetProject != null && targetProject.id.isNotBlank()) {
+                targetProject.copy(
                     sourceUri = cutoutUri,
                     clips = emptyList(),
                     thumbnailPath = null,
                     isUserImported = true,
-                    status = ProjectStatus.SYNCED.name,
+                    status = if (repo != null) ProjectStatus.SYNCED.name else ProjectStatus.DRAFT.name,
                 )
-                localStore.updateProject(updated).map { updated }
             } else {
-                val fresh = VideoProject(
+                VideoProject(
+                    userId = currentUserId,
                     title = title.ifBlank { "BG Removed Cutout" },
                     sourceUri = cutoutUri,
-                    thumbnailKey = "creator_desk",
+                    thumbnailKey = "",
                     thumbnailPath = null,
                     isUserImported = true,
                     durationMs = 15000L,
                     trimStartMs = 0L,
                     trimEndMs = 15000L,
-                    aspectRatio = "9:16",
-                    filterId = "natural",
-                    transitionId = "crossfade",
-                    resolution = "1080p",
-                    upscaleEnabled = false,
-                    fps = 60L,
-                    status = ProjectStatus.SYNCED.name,
+                    aspectRatio = prefs.defaultAspectRatio,
+                    filterId = "original",
+                    transitionId = prefs.defaultTransitionId,
+                    resolution = prefs.defaultResolution,
+                    upscaleEnabled = prefs.defaultResolution == "4K",
+                    fps = prefs.defaultFps,
+                    showGuides = prefs.showGuidesByDefault,
+                    status = if (repo != null) ProjectStatus.SYNCED.name else ProjectStatus.DRAFT.name,
                     clipCount = 1L,
                 )
-                localStore.createProject(fresh)
             }
-            _isSyncing.value = false
-            saved.onSuccess { proj ->
-                _selectedProject.value = proj
-                _bannerMessage.value = "Cutout applied to \"${proj.title}\"."
-                onDone(proj)
-            }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Could not apply cutout."
+
+            if (repo == null) {
+                val finalLocal = if (target.id.isBlank()) {
+                    localStore.createProject(target).getOrNull()
+                } else {
+                    localStore.updateProject(target)
+                    target
+                }
+                _isSyncing.value = false
+                if (finalLocal != null) {
+                    _selectedProject.value = finalLocal
+                    _bannerMessage.value = "Cutout applied to \"${finalLocal.title}\"."
+                    onDone(finalLocal)
+                } else {
+                    _bannerMessage.value = "Could not apply cutout."
+                }
+                return@launch
+            }
+
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            val cloudResult = repo.upsertProjectBackup(target)
+            val finalProj = cloudResult.getOrNull() ?: run {
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                if (target.id.isBlank()) localStore.createProject(target).getOrNull()
+                else {
+                    localStore.updateProject(target)
+                    target
+                }
+            }
+            if (finalProj != null) {
+                if (cloudResult.isSuccess) {
+                    _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                    localStore.updateProject(finalProj)
+                }
+                _selectedProject.value = finalProj
+                _bannerMessage.value = "Cutout applied & backed up for \"${finalProj.title}\"."
+                _isSyncing.value = false
+                onDone(finalProj)
+            } else {
+                _isSyncing.value = false
+                _bannerMessage.value = cloudResult.exceptionOrNull()?.localizedMessage ?: "Could not apply cutout."
             }
         }
     }
@@ -249,33 +467,64 @@ class FrameCutViewModel(
         val target = project ?: return
         viewModelScope.launch {
             _isSyncing.value = true
-            val toSave = if (markStatus != null) target.copy(status = markStatus.name) else target
-            val result = if (toSave.id.isBlank()) {
-                localStore.createProject(toSave).map { created ->
-                    _selectedProject.value = created
+            val repo = cloudRepository
+            if (repo == null) {
+                val localStatus = if (markStatus == ProjectStatus.EXPORTED || markStatus == ProjectStatus.PUBLISHED) {
+                    markStatus
+                } else {
+                    ProjectStatus.DRAFT
                 }
-            } else {
-                localStore.updateProject(toSave).also {
-                    if (it.isSuccess) _selectedProject.value = toSave
+                val savedLocal = target.copy(status = localStatus.name)
+                localStore.updateProject(savedLocal)
+                if (_selectedProject.value?.id == target.id) {
+                    _selectedProject.value = savedLocal
                 }
+                _isSyncing.value = false
+                _cloudSyncStatus.value = CloudSyncStatus.OFFLINE
+                _bannerMessage.value = "Saved \"${savedLocal.title}\" on this device. Sign in to enable cloud backup."
+                return@launch
             }
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            val nextStatus = markStatus ?: ProjectStatus.SYNCED
+            val toSave = target.copy(status = nextStatus.name)
+            val cloudResult = repo.upsertProjectBackup(toSave)
             _isSyncing.value = false
-            result.onSuccess {
-                _bannerMessage.value = "Project saved (${toSave.resolution})."
+            cloudResult.onSuccess { synced ->
+                localStore.updateProject(synced)
+                if (_selectedProject.value?.id == target.id || target.id.isBlank()) {
+                    _selectedProject.value = synced
+                }
+                _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                _lastBackupError.value = null
+                _bannerMessage.value = "Backed up \"${synced.title}\" to Firestore (${synced.resolution})."
             }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Could not save project."
+                localStore.updateProject(toSave.copy(status = ProjectStatus.DRAFT.name))
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                _lastBackupError.value = err.localizedMessage
+                _bannerMessage.value = err.localizedMessage ?: "Cloud backup failed; saved locally."
             }
         }
     }
 
     fun deleteProject(projectId: String) {
         viewModelScope.launch {
-            val result = localStore.deleteProject(projectId)
-            result.onSuccess {
+            val repo = cloudRepository
+            if (repo == null) {
+                localStore.deleteProject(projectId)
                 if (_selectedProject.value?.id == projectId) _selectedProject.value = null
-                _bannerMessage.value = "Project removed."
+                _bannerMessage.value = "Project removed from this device."
+                return@launch
+            }
+            _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+            val cloudResult = repo.deleteProject(projectId)
+            localStore.deleteProject(projectId)
+            if (_selectedProject.value?.id == projectId) _selectedProject.value = null
+            cloudResult.onSuccess {
+                _cloudSyncStatus.value = CloudSyncStatus.SYNCED
+                _bannerMessage.value = "Project removed from device and cloud."
             }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Failed to delete project."
+                _cloudSyncStatus.value = CloudSyncStatus.ERROR
+                _bannerMessage.value = err.localizedMessage ?: "Removed locally; cloud delete failed."
             }
         }
     }
@@ -290,11 +539,12 @@ class FrameCutViewModel(
                 val updated = project.copy(
                     transcriptText = result.fullText,
                     hashtags = result.hashtags,
-                    status = ProjectStatus.SYNCED.name,
+                    status = if (cloudRepository != null) ProjectStatus.SYNCED.name else project.status,
                 )
                 _selectedProject.value = updated
                 if (updated.id.isNotBlank()) {
                     localStore.updateProject(updated)
+                    cloudRepository?.upsertProjectBackup(updated)
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Transcription timed out", e)
@@ -337,105 +587,10 @@ class FrameCutViewModel(
             val updated = project.copy(status = ProjectStatus.PUBLISHED.name)
             if (updated.id.isNotBlank()) {
                 localStore.updateProject(updated)
+                cloudRepository?.upsertProjectBackup(updated)
             }
             _selectedProject.value = updated
-            val record = AnalyticsRecord(
-                projectId = updated.id.ifBlank { null },
-                title = title.ifBlank { updated.title },
-                platform = platform.name,
-                views = 0L,
-                likes = 0L,
-                comments = 0L,
-                shares = 0L,
-                avgWatchPercent = 0.0,
-                resolution = updated.resolution,
-                publishedAtLabel = FrameCutRepository.todayLabel(),
-            )
-            localStore.addAnalytics(record).onSuccess {
-                _bannerMessage.value = "Tracked on ${platform.label} analytics."
-            }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Failed to record analytics."
-            }
-        }
-    }
-
-    fun recordLiveSessionAnalytics(title: String, peakViewers: Long, likes: Long, chatCount: Long) {
-        viewModelScope.launch {
-            val record = AnalyticsRecord(
-                title = title.ifBlank { "Live Studio Broadcast" },
-                platform = PublishPlatform.LIVE.name,
-                views = peakViewers,
-                likes = likes,
-                comments = chatCount,
-                shares = (likes / 12L).coerceAtLeast(0L),
-                avgWatchPercent = 64.0,
-                resolution = "1080p",
-                publishedAtLabel = FrameCutRepository.todayLabel(),
-            )
-            localStore.addAnalytics(record).onSuccess {
-                _bannerMessage.value = "Live stream stats saved to Analytics."
-            }
-        }
-    }
-
-    fun updateAnalytics(
-        recordId: String,
-        views: Long,
-        likes: Long,
-        comments: Long,
-        shares: Long,
-        avgWatchPercent: Double,
-    ) {
-        viewModelScope.launch {
-            localStore.updateAnalytics(
-                recordId, views, likes, comments, shares, avgWatchPercent
-            ).onSuccess {
-                _bannerMessage.value = "Metrics updated."
-            }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Could not update metrics."
-            }
-        }
-    }
-
-    fun sendLiveChatMessage(senderName: String, platform: String, text: String) {
-        viewModelScope.launch {
-            localStore.addLiveMessage(senderName, platform, text).onFailure { err ->
-                _bannerMessage.value = err.message ?: "Failed to send message."
-            }
-        }
-    }
-
-    fun togglePinMessage(messageId: String, pinned: Boolean) {
-        viewModelScope.launch {
-            localStore.togglePinMessage(messageId, pinned).onFailure { err ->
-                _bannerMessage.value = err.message ?: "Could not pin message."
-            }
-        }
-    }
-
-    fun generateAnalyticsInsights(records: List<AnalyticsRecord>) {
-        viewModelScope.launch {
-            _insightsState.value = AiTaskState.Loading
-            try {
-                val final = aiRepository.streamAnalyticsInsights(records) { partial ->
-                    _insightsState.value = AiTaskState.Streaming(partial)
-                }
-                if (final.isNotBlank()) {
-                    _insightsState.value = AiTaskState.Success(final)
-                } else {
-                    _insightsState.value = AiTaskState.Error("No insights returned.")
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Insights timed out", e)
-                _insightsState.value = AiTaskState.Error("Insights timed out. Please retry.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Insights failed", e)
-                _insightsState.value = AiTaskState.Error(
-                    e.localizedMessage ?: "Failed to analyze performance."
-                )
-            }
+            _bannerMessage.value = "Shared \"${title.ifBlank { updated.title }}\" to ${platform.label}."
         }
     }
 

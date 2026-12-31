@@ -64,6 +64,7 @@ private fun buildRenderersFactory(
     context: Context,
     audioDspParams: AudioDspParams?,
     preferSoftwareVideoDecoder: Boolean,
+    enableDecoderFallback: Boolean = true,
 ): DefaultRenderersFactory {
     val selector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
         val defaults = MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -97,7 +98,7 @@ private fun buildRenderersFactory(
     }
 
     return factory
-        .setEnableDecoderFallback(true)
+        .setEnableDecoderFallback(enableDecoderFallback)
         .setMediaCodecSelector(selector)
 }
 
@@ -140,6 +141,7 @@ fun RealVideoPlayerSurface(
     voiceEffectId: String = "original",
     fadeInSec: Float = 0f,
     fadeOutSec: Float = 0f,
+    enableDecoderFallback: Boolean = true,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -170,10 +172,10 @@ fun RealVideoPlayerSurface(
         }
     }
 
-    val exoPlayer = remember(context, useSoftwareDecoder, retrySignal) {
+    val exoPlayer = remember(context, useSoftwareDecoder, retrySignal, enableDecoderFallback) {
         Log.i(
             PLAYER_TAG,
-            "Creating ExoPlayer (decoderFallback=true, preferSoftware=$useSoftwareDecoder)",
+            "Creating ExoPlayer (decoderFallback=$enableDecoderFallback, preferSoftware=$useSoftwareDecoder)",
         )
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -191,6 +193,7 @@ fun RealVideoPlayerSurface(
                 context = context,
                 audioDspParams = audioDspParams,
                 preferSoftwareVideoDecoder = useSoftwareDecoder,
+                enableDecoderFallback = enableDecoderFallback,
             ),
         )
             .setLoadControl(loadControl)

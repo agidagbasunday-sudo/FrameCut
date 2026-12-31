@@ -6,81 +6,54 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function incoming() {
-      return request.resource.data;
+    // Concise checks keep CEL runtime evaluation well under Firestore's 1,000-expression cap.
+    function isProjectCoreValid(d, userId) {
+      return d.userId == userId &&
+        d.title is string && d.title.size() >= 1 && d.title.size() <= 120 &&
+        d.thumbnailKey is string && d.thumbnailKey.size() <= 40 &&
+        d.durationMs is int && d.durationMs >= 300 && d.durationMs <= 36000000 &&
+        d.trimStartMs is int && d.trimStartMs >= 0 && d.trimStartMs < d.durationMs &&
+        d.trimEndMs is int && d.trimEndMs > d.trimStartMs && d.trimEndMs <= d.durationMs &&
+        d.aspectRatio in ['16:9', '9:16', '1:1', '4:5', '21:9'] &&
+        d.resolution in ['720p', '1080p', '1K', '2K', '4K'] &&
+        d.fps in [24, 30, 60] &&
+        d.status in ['DRAFT', 'SYNCED', 'EXPORTED', 'PUBLISHED'] &&
+        d.clipCount is int && d.clipCount >= 1 && d.clipCount <= 50 &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
 
-    function existing() {
-      return resource.data;
-    }
-
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isValidOptionalString(data, key, maxLen) {
-      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
-    }
-
-    function isValidProject(data, userId) {
-      return data.userId == userId &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-             isValidOptionalString(data, 'sourceUri', 1000) &&
-             data.thumbnailKey in ['neon_city', 'alpine_drone', 'creator_desk', 'live_stage', 'custom'] &&
-             data.durationMs is int && data.durationMs >= 1000 && data.durationMs <= 36000000 &&
-             data.trimStartMs is int && data.trimStartMs >= 0 && data.trimStartMs < data.durationMs &&
-             data.trimEndMs is int && data.trimEndMs > data.trimStartMs && data.trimEndMs <= data.durationMs &&
-             data.aspectRatio in ['16:9', '9:16', '1:1'] &&
-             data.filterId is string && data.filterId.size() >= 1 && data.filterId.size() <= 40 &&
-             data.transitionId is string && data.transitionId.size() >= 1 && data.transitionId.size() <= 40 &&
-             data.brightness is number && data.brightness >= -1.0 && data.brightness <= 1.0 &&
-             data.contrast is number && data.contrast >= 0.5 && data.contrast <= 2.0 &&
-             data.saturation is number && data.saturation >= 0.0 && data.saturation <= 2.0 &&
-             data.playbackSpeed is number && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 4.0 &&
-             data.resolution in ['1080p', '4K'] &&
-             data.upscaleEnabled is bool &&
-             data.fps is int && data.fps in [24, 30, 60] &&
-             isValidOptionalString(data, 'transcriptText', 8000) &&
-             data.hashtags is list && data.hashtags.size() <= 15 &&
-             (data.hashtags.size() == 0 || data.hashtags[0] is string) &&
-             data.status in ['DRAFT', 'SYNCED', 'EXPORTED', 'PUBLISHED'] &&
-             data.reactionProject is bool &&
-             data.clipCount is int && data.clipCount >= 1 && data.clipCount <= 50 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
-    }
-
-    function isValidAnalytics(data, userId) {
-      return data.userId == userId &&
-             isValidOptionalString(data, 'projectId', 128) &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-             data.platform in ['YOUTUBE', 'TIKTOK', 'INSTAGRAM', 'LIVE'] &&
-             data.views is int && data.views >= 0 && data.views <= 1000000000 &&
-             data.likes is int && data.likes >= 0 && data.likes <= 1000000000 &&
-             data.comments is int && data.comments >= 0 && data.comments <= 1000000000 &&
-             data.shares is int && data.shares >= 0 && data.shares <= 1000000000 &&
-             data.avgWatchPercent is number && data.avgWatchPercent >= 0.0 && data.avgWatchPercent <= 100.0 &&
-             data.resolution in ['1080p', '4K'] &&
-             data.publishedAtLabel is string && data.publishedAtLabel.size() >= 1 && data.publishedAtLabel.size() <= 40 &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
-    }
-
-    function isValidLiveMessage(data, userId) {
-      return data.userId == userId &&
-             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40 &&
-             data.platform in ['HOST', 'YOUTUBE', 'TIKTOK', 'INSTAGRAM'] &&
-             data.text is string && data.text.size() >= 1 && data.text.size() <= 280 &&
-             data.pinned is bool &&
-             data.createdAt is timestamp && data.createdAt <= request.time;
+    function isProjectEditsValid(d) {
+      return d.upscaleEnabled is bool &&
+        d.reactionProject is bool &&
+        d.isUserImported is bool &&
+        d.isReversed is bool &&
+        d.muteOriginalAudio is bool &&
+        d.chromaKeyEnabled is bool &&
+        d.noiseReductionEnabled is bool &&
+        d.overlayMask in ['full', 'rounded', 'circle'] &&
+        d.brightness >= -1.0 && d.brightness <= 1.0 &&
+        d.contrast >= 0.5 && d.contrast <= 2.0 &&
+        d.saturation >= 0.0 && d.saturation <= 2.0 &&
+        d.playbackSpeed >= 0.25 && d.playbackSpeed <= 4.0 &&
+        d.audioVolume >= 0.0 && d.audioVolume <= 2.0 &&
+        d.eqBandsDb is list && d.eqBandsDb.size() == 5 &&
+        d.hashtags is list && d.hashtags.size() <= 15 &&
+        d.textOverlays is list && d.textOverlays.size() <= 50 &&
+        d.stickerOverlays is list && d.stickerOverlays.size() <= 50 &&
+        d.keyframes is list && d.keyframes.size() <= 100 &&
+        d.clips is list && d.clips.size() <= 50 &&
+        (!('sourceUri' in d) || (d.sourceUri is string && d.sourceUri.size() <= 1000)) &&
+        (!('transcriptText' in d) || (d.transcriptText is string && d.transcriptText.size() <= 8000)) &&
+        (!('exportedVideoUri' in d) || (d.exportedVideoUri is string && d.exportedVideoUri.size() <= 1000));
     }
 
     match /users/{userId}/projects/{projectId} {
@@ -88,95 +61,54 @@ service cloud.firestore {
       allow get: if isOwner(userId) && isValidId(projectId);
 
       allow create: if isOwner(userId) &&
-                       isValidId(projectId) &&
-                       incoming().keys().hasAll([
-                         'userId', 'title', 'thumbnailKey', 'durationMs',
-                         'trimStartMs', 'trimEndMs', 'aspectRatio', 'filterId',
-                         'transitionId', 'brightness', 'contrast', 'saturation',
-                         'playbackSpeed', 'resolution', 'upscaleEnabled', 'fps',
-                         'hashtags', 'status', 'reactionProject', 'clipCount',
-                         'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'title', 'sourceUri', 'thumbnailKey', 'durationMs',
-                         'trimStartMs', 'trimEndMs', 'aspectRatio', 'filterId',
-                         'transitionId', 'brightness', 'contrast', 'saturation',
-                         'playbackSpeed', 'resolution', 'upscaleEnabled', 'fps',
-                         'transcriptText', 'hashtags', 'status', 'reactionProject',
-                         'clipCount', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidProject(incoming(), userId);
+        isValidId(projectId) &&
+        request.resource.data.keys().hasOnly([
+          'userId', 'title', 'sourceUri', 'thumbnailKey', 'durationMs', 'trimStartMs', 'trimEndMs',
+          'aspectRatio', 'filterId', 'transitionId', 'brightness', 'contrast', 'saturation',
+          'playbackSpeed', 'resolution', 'upscaleEnabled', 'fps', 'transcriptText', 'hashtags',
+          'status', 'reactionProject', 'clipCount', 'warmth', 'tint', 'vignette', 'sharpen', 'opacity',
+          'effectId', 'effectIntensity', 'speedCurveId', 'isReversed', 'freezeFrameCount',
+          'canvasBgId', 'zoomScale', 'rotationDeg', 'flipHorizontal', 'flipVertical', 'showGuides',
+          'audioTrackLabel', 'audioTrackUri', 'audioVolume', 'muteOriginalAudio',
+          'audioFadeInSec', 'audioFadeOutSec', 'voiceEffectId', 'beatMarkersEnabled',
+          'overlayUri', 'overlayOpacity', 'overlayScale', 'overlayX', 'overlayY', 'overlayMask',
+          'textOverlays', 'stickerOverlays', 'keyframes', 'clips', 'exportedVideoUri',
+          'isUserImported', 'chromaKeyEnabled', 'chromaKeyColorHex', 'chromaKeyIntensity',
+          'chromaKeySmoothness', 'chromaKeySpill', 'chromaKeyBgId', 'chromaKeyBgUri',
+          'eqPresetId', 'eqBandsDb', 'noiseReductionEnabled', 'noiseReductionStrength',
+          'noiseHighPassEnabled', 'animationId', 'animationDurationSec', 'easeCurveId',
+          'maskShapeId', 'maskFeather', 'stabilizerEnabled', 'stabilizerLevel',
+          'voiceEnhancerEnabled', 'sfxTrackLabel', 'sfxTrackUri', 'createdAt', 'updatedAt'
+        ]) &&
+        isProjectCoreValid(request.resource.data, userId) &&
+        isProjectEditsValid(request.resource.data);
 
       allow update: if isOwner(userId) &&
-                       isValidId(projectId) &&
-                       isValidProject(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'title', 'sourceUri', 'thumbnailKey', 'durationMs',
-                         'trimStartMs', 'trimEndMs', 'aspectRatio', 'filterId',
-                         'transitionId', 'brightness', 'contrast', 'saturation',
-                         'playbackSpeed', 'resolution', 'upscaleEnabled', 'fps',
-                         'transcriptText', 'hashtags', 'status', 'reactionProject',
-                         'clipCount', 'updatedAt'
-                       ]);
+        isValidId(projectId) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'sourceUri', 'thumbnailKey', 'durationMs', 'trimStartMs', 'trimEndMs',
+          'aspectRatio', 'filterId', 'transitionId', 'brightness', 'contrast', 'saturation',
+          'playbackSpeed', 'resolution', 'upscaleEnabled', 'fps', 'transcriptText', 'hashtags',
+          'status', 'reactionProject', 'clipCount', 'warmth', 'tint', 'vignette', 'sharpen', 'opacity',
+          'effectId', 'effectIntensity', 'speedCurveId', 'isReversed', 'freezeFrameCount',
+          'canvasBgId', 'zoomScale', 'rotationDeg', 'flipHorizontal', 'flipVertical', 'showGuides',
+          'audioTrackLabel', 'audioTrackUri', 'audioVolume', 'muteOriginalAudio',
+          'audioFadeInSec', 'audioFadeOutSec', 'voiceEffectId', 'beatMarkersEnabled',
+          'overlayUri', 'overlayOpacity', 'overlayScale', 'overlayX', 'overlayY', 'overlayMask',
+          'textOverlays', 'stickerOverlays', 'keyframes', 'clips', 'exportedVideoUri',
+          'isUserImported', 'chromaKeyEnabled', 'chromaKeyColorHex', 'chromaKeyIntensity',
+          'chromaKeySmoothness', 'chromaKeySpill', 'chromaKeyBgId', 'chromaKeyBgUri',
+          'eqPresetId', 'eqBandsDb', 'noiseReductionEnabled', 'noiseReductionStrength',
+          'noiseHighPassEnabled', 'animationId', 'animationDurationSec', 'easeCurveId',
+          'maskShapeId', 'maskFeather', 'stabilizerEnabled', 'stabilizerLevel',
+          'voiceEnhancerEnabled', 'sfxTrackLabel', 'sfxTrackUri', 'updatedAt'
+        ]) &&
+        isProjectCoreValid(request.resource.data, userId) &&
+        isProjectEditsValid(request.resource.data);
 
       allow delete: if isOwner(userId) && isValidId(projectId);
-    }
-
-    match /users/{userId}/analytics/{analyticsId} {
-      allow list: if isOwner(userId);
-      allow get: if isOwner(userId) && isValidId(analyticsId);
-
-      allow create: if isOwner(userId) &&
-                       isValidId(analyticsId) &&
-                       incoming().keys().hasAll([
-                         'userId', 'title', 'platform', 'views', 'likes',
-                         'comments', 'shares', 'avgWatchPercent', 'resolution',
-                         'publishedAtLabel', 'createdAt', 'updatedAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'projectId', 'title', 'platform', 'views',
-                         'likes', 'comments', 'shares', 'avgWatchPercent',
-                         'resolution', 'publishedAtLabel', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidAnalytics(incoming(), userId);
-
-      allow update: if isOwner(userId) &&
-                       isValidId(analyticsId) &&
-                       isValidAnalytics(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'title', 'views', 'likes', 'comments', 'shares',
-                         'avgWatchPercent', 'resolution', 'publishedAtLabel', 'updatedAt'
-                       ]);
-
-      allow delete: if isOwner(userId) && isValidId(analyticsId);
-    }
-
-    match /users/{userId}/liveMessages/{messageId} {
-      allow list: if isOwner(userId);
-      allow get: if isOwner(userId) && isValidId(messageId);
-
-      allow create: if isOwner(userId) &&
-                       isValidId(messageId) &&
-                       incoming().keys().hasAll([
-                         'userId', 'senderName', 'platform', 'text', 'pinned', 'createdAt'
-                       ]) &&
-                       incoming().keys().hasOnly([
-                         'userId', 'senderName', 'platform', 'text', 'pinned', 'createdAt'
-                       ]) &&
-                       isValidLiveMessage(incoming(), userId);
-
-      allow update: if isOwner(userId) &&
-                       isValidId(messageId) &&
-                       isValidLiveMessage(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['pinned']);
-
-      allow delete: if isOwner(userId) && isValidId(messageId);
     }
   }
 }

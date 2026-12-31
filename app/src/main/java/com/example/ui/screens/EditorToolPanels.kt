@@ -75,13 +75,34 @@ fun FiltersToolPanel(
     project: VideoProject,
     onUpdate: ((VideoProject) -> VideoProject) -> Unit,
 ) {
+    var activeCategory by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf("All")
+    }
+    val visiblePresets = androidx.compose.runtime.remember(activeCategory) {
+        StudioCatalog.filtersForCategory(activeCategory)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("COLOR LUT PRESETS", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            StudioCatalog.filterCategories.forEach { cat ->
+                val selected = activeCategory == cat
+                androidx.compose.material3.FilterChip(
+                    selected = selected,
+                    onClick = { activeCategory = cat },
+                    label = { Text(cat) },
+                    modifier = Modifier.testTag("sheet_filter_cat_${cat.lowercase()}"),
+                )
+            }
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.horizontalScroll(rememberScrollState()),
         ) {
-            StudioCatalog.filters.forEach { preset ->
+            visiblePresets.forEach { preset ->
                 val selected = project.filterId == preset.id
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -92,9 +113,9 @@ fun FiltersToolPanel(
                             onUpdate {
                                 it.copy(
                                     filterId = preset.id,
-                                    brightness = preset.brightness.toDouble(),
-                                    contrast = preset.contrast.toDouble(),
-                                    saturation = preset.saturation.toDouble(),
+                                    brightness = 0.0,
+                                    contrast = 1.0,
+                                    saturation = 1.0,
                                 )
                             }
                         },
@@ -119,6 +140,14 @@ fun FiltersToolPanel(
                             ),
                             modifier = Modifier.fillMaxWidth().height(46.dp),
                         )
+                        if (preset.tintHex != 0L) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .background(androidx.compose.ui.graphics.Color(preset.tintHex)),
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(

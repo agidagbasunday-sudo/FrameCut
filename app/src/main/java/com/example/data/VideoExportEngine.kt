@@ -152,6 +152,25 @@ object VideoExportEngine {
             sequences.add(EditedMediaItemSequence.Builder(listOf(audioEditedItem)).build())
         }
 
+        // Mix imported SFX track into the exported MP4 when available & readable
+        val sfxUri = project.sfxTrackUri?.takeIf { it.isNotBlank() && MediaImporter.isReadableUri(context, it) }
+        if (sfxUri != null) {
+            val totalMs = clips.sumOf { it.trimmedDurationMs() }.coerceAtLeast(500L)
+            val sfxMediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(sfxUri))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(0L)
+                        .setEndPositionMs(totalMs)
+                        .build()
+                )
+                .build()
+            val sfxEditedItem = EditedMediaItem.Builder(sfxMediaItem)
+                .setRemoveVideo(true)
+                .build()
+            sequences.add(EditedMediaItemSequence.Builder(listOf(sfxEditedItem)).build())
+        }
+
         val composition = Composition.Builder(sequences).build()
 
         val mainHandler = Handler(Looper.getMainLooper())
@@ -327,9 +346,12 @@ object VideoExportEngine {
             effects.add(ChromaKeyGlEffect(ckParams, project.chromaKeyBgUri))
         }
 
-        // 2. Transform (zoom, flip, rotation)
-        val sx = project.zoomScale.toFloat().coerceIn(0.5f, 2.5f) * (if (project.flipHorizontal) -1f else 1f)
-        val sy = project.zoomScale.toFloat().coerceIn(0.5f, 2.5f) * (if (project.flipVertical) -1f else 1f)
+        // 2. Transform (zoom, stabilizer crop, flip, rotation)
+        val stabZoom = if (project.stabilizerEnabled) {
+            EditorCatalog.stabilizerLevelById(project.stabilizerLevel).cropZoom
+        } else 1f
+        val sx = (project.zoomScale.toFloat() * stabZoom).coerceIn(0.5f, 2.5f) * (if (project.flipHorizontal) -1f else 1f)
+        val sy = (project.zoomScale.toFloat() * stabZoom).coerceIn(0.5f, 2.5f) * (if (project.flipVertical) -1f else 1f)
         val rot = project.rotationDeg.toFloat()
         if (kotlin.math.abs(sx - 1f) > 0.01f || kotlin.math.abs(sy - 1f) > 0.01f || kotlin.math.abs(rot) > 0.5f) {
             effects.add(

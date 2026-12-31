@@ -7,11 +7,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val FrameCutDarkColorScheme = darkColorScheme(
+private val FrameCutDeepPinkColorScheme = darkColorScheme(
     primary = PrimaryAccent,
     onPrimary = TextPrimary,
     primaryContainer = PrimaryAccentDark,
-    onPrimaryContainer = PrimaryAccent,
+    onPrimaryContainer = TextPrimary,
     secondary = SecondaryAccent,
     onSecondary = StudioVoid,
     secondaryContainer = SecondaryAccentDark,
@@ -26,7 +26,7 @@ private val FrameCutDarkColorScheme = darkColorScheme(
     onSurface = TextPrimary,
     surfaceVariant = StudioSurfaceRaised,
     onSurfaceVariant = TextSecondary,
-    surfaceContainerLowest = StudioVoid,
+    surfaceContainerLowest = DeepPinkBottom,
     surfaceContainerLow = StudioSurface,
     surfaceContainer = StudioSurfaceRaised,
     surfaceContainerHigh = StudioSurfaceHigh,
@@ -48,7 +48,7 @@ private val FrameCutShapes = Shapes(
 @Composable
 fun FrameCutTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = FrameCutDarkColorScheme,
+        colorScheme = FrameCutDeepPinkColorScheme,
         typography = FrameCutTypography,
         shapes = FrameCutShapes,
         content = content,

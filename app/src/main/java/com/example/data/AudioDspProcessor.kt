@@ -27,6 +27,8 @@ class AudioDspParams(
     @Volatile var noiseReductionStrength: Float = 0.55f,
     @Volatile var highPassEnabled: Boolean = true,
     @Volatile var voiceEffectId: String = "original",
+    @Volatile var voiceEnhancerEnabled: Boolean = false,
+    @Volatile var volumeBoost: Float = 1f,
     @Volatile var version: Int = 0,
 ) {
     fun updateFrom(project: VideoProject) {
@@ -38,12 +40,16 @@ class AudioDspParams(
         noiseReductionStrength = project.noiseReductionStrength.toFloat().coerceIn(0f, 1f)
         highPassEnabled = project.noiseHighPassEnabled
         voiceEffectId = project.voiceEffectId
+        voiceEnhancerEnabled = project.voiceEnhancerEnabled
+        volumeBoost = project.audioVolume.toFloat().coerceIn(1f, 2f)
         version += 1
     }
 
     fun isNeutral(): Boolean {
         if (noiseReductionEnabled && noiseReductionStrength > 0.01f) return false
         if (voiceEffectId != "original") return false
+        if (voiceEnhancerEnabled) return false
+        if (volumeBoost > 1.02f) return false
         return bandGainsDb.all { abs(it) < 0.1f }
     }
 }
@@ -137,13 +143,16 @@ class AudioDspProcessor(
         }
 
         val doNr = params.noiseReductionEnabled && params.noiseReductionStrength > 0.01f
-        val doHp = doNr && params.highPassEnabled
+        val doEnhancer = params.voiceEnhancerEnabled
+        val volBoost = params.volumeBoost.coerceIn(1f, 2f)
+        val doBoost = volBoost > 1.02f
+        val doHp = (doNr && params.highPassEnabled) || doEnhancer
         val gains = params.bandGainsDb
         val doEq = gains.any { abs(it) >= 0.1f }
         val voiceFx = params.voiceEffectId
         val doVoiceDsp = voiceFx == "radio" || voiceFx == "robot" || voiceFx == "echo"
 
-        if (!doEq && !doNr && !doVoiceDsp) {
+        if (!doEq && !doNr && !doVoiceDsp && !doEnhancer && !doBoost) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
@@ -225,7 +234,13 @@ class AudioDspProcessor(
             }
 
             for (ch in 0 until channelCount) {
-                val processed = frameSamples[ch] * currentGateGain
+                var processed = frameSamples[ch] * currentGateGain
+                if (doEnhancer) {
+                    processed = tanh((processed * 1.38).toDouble()).toFloat() * 1.06f
+                }
+                if (doBoost) {
+                    processed *= volBoost
+                }
                 val limited = if (abs(processed) > 0.92f) tanh(processed.toDouble()).toFloat() else processed
                 val outShort = (limited.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                 outputBuffer.putShort(outShort)

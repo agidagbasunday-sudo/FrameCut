@@ -2,10 +2,12 @@ package com.example.data
 
 import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
+import com.google.firebase.firestore.IgnoreExtraProperties
 import org.json.JSONArray
 import org.json.JSONObject
 
 @Keep
+@IgnoreExtraProperties
 @Immutable
 data class TimelineClip(
     val id: String = "",
@@ -25,6 +27,7 @@ data class TimelineClip(
 }
 
 @Keep
+@IgnoreExtraProperties
 @Immutable
 data class TextOverlayItem(
     val id: String = "",
@@ -41,6 +44,7 @@ data class TextOverlayItem(
 )
 
 @Keep
+@IgnoreExtraProperties
 @Immutable
 data class StickerOverlayItem(
     val id: String = "",
@@ -53,6 +57,7 @@ data class StickerOverlayItem(
 )
 
 @Keep
+@IgnoreExtraProperties
 @Immutable
 data class KeyframePoint(
     val id: String = "",
@@ -144,10 +149,128 @@ data class EqPreset(
     val bandsDb: List<Float>,
 )
 
+@Immutable
+data class SfxPreset(
+    val id: String,
+    val label: String,
+    val category: String,
+    val durationSec: Float,
+)
+
+@Immutable
+data class ClipAnimationPreset(
+    val id: String,
+    val label: String,
+    val category: String,
+)
+
+@Immutable
+data class EaseCurvePreset(
+    val id: String,
+    val label: String,
+    val shortDesc: String,
+)
+
+@Immutable
+data class MaskShapePreset(
+    val id: String,
+    val label: String,
+    val badge: String,
+)
+
+@Immutable
+data class StabilizerLevelPreset(
+    val id: String,
+    val label: String,
+    val cropZoom: Float,
+)
+
 object EditorCatalog {
     val aspectRatios = listOf("9:16", "16:9", "1:1", "4:5", "21:9")
 
     val effectCategories = listOf("All", "Retro", "Glitch", "Light", "Motion", "Frame")
+
+    val sfxCategories = listOf("All", "Whoosh", "Pop", "Impact", "UI", "Accent")
+
+    val sfxPresets = listOf(
+        SfxPreset("whoosh", "Whoosh", "Whoosh", 0.65f),
+        SfxPreset("whip", "Whip Pan", "Whoosh", 0.45f),
+        SfxPreset("riser", "Cinema Riser", "Whoosh", 1.8f),
+        SfxPreset("pop", "Clean Pop", "Pop", 0.22f),
+        SfxPreset("bubble", "Bubble Pop", "Pop", 0.28f),
+        SfxPreset("ding", "Bell Ding", "Accent", 0.9f),
+        SfxPreset("chime", "Sparkle Chime", "Accent", 1.1f),
+        SfxPreset("boom", "Sub Boom", "Impact", 1.1f),
+        SfxPreset("bass_drop", "Bass Drop", "Impact", 1.35f),
+        SfxPreset("click", "UI Click", "UI", 0.14f),
+        SfxPreset("shutter", "Camera Shutter", "UI", 0.26f),
+        SfxPreset("glitch_zap", "Glitch Zap", "Impact", 0.42f),
+    )
+
+    val clipAnimations = listOf(
+        ClipAnimationPreset("none", "None", "Basic"),
+        ClipAnimationPreset("fade", "Fade In", "Basic"),
+        ClipAnimationPreset("zoom_in", "Zoom In", "Motion"),
+        ClipAnimationPreset("zoom_out", "Zoom Out", "Motion"),
+        ClipAnimationPreset("slide_left", "Slide Left", "Motion"),
+        ClipAnimationPreset("slide_right", "Slide Right", "Motion"),
+        ClipAnimationPreset("bounce", "Bounce Pop", "Combo"),
+        ClipAnimationPreset("spin", "Spin Reveal", "Combo"),
+        ClipAnimationPreset("blur_pop", "Blur Pop", "Combo"),
+    )
+
+    val easeCurves = listOf(
+        EaseCurvePreset("linear", "Linear", "Constant speed"),
+        EaseCurvePreset("ease_in", "Ease In", "Starts slow"),
+        EaseCurvePreset("ease_out", "Ease Out", "Ends soft"),
+        EaseCurvePreset("ease_in_out", "Ease In-Out", "Balanced S-curve"),
+        EaseCurvePreset("cubic", "Cubic Snap", "Punchy cinema"),
+        EaseCurvePreset("bounce", "Bounce", "Elastic overshoot"),
+    )
+
+    val maskShapes = listOf(
+        MaskShapePreset("none", "None", "OFF"),
+        MaskShapePreset("rounded", "Rounded", "RND"),
+        MaskShapePreset("circle", "Circle", "CIR"),
+        MaskShapePreset("diamond", "Diamond", "DIA"),
+        MaskShapePreset("split_h", "Split H", "H"),
+        MaskShapePreset("split_v", "Split V", "V"),
+        MaskShapePreset("letterbox", "Film Crop", "2.39"),
+    )
+
+    val stabilizerLevels = listOf(
+        StabilizerLevelPreset("low", "Gentle", 1.04f),
+        StabilizerLevelPreset("medium", "Balanced", 1.08f),
+        StabilizerLevelPreset("high", "Action Lock", 1.14f),
+    )
+
+    fun clipAnimationById(id: String): ClipAnimationPreset =
+        clipAnimations.firstOrNull { it.id == id } ?: clipAnimations.first()
+
+    fun easeCurveById(id: String): EaseCurvePreset =
+        easeCurves.firstOrNull { it.id == id } ?: easeCurves[3]
+
+    fun maskShapeById(id: String): MaskShapePreset =
+        maskShapes.firstOrNull { it.id == id } ?: maskShapes.first()
+
+    fun stabilizerLevelById(id: String): StabilizerLevelPreset =
+        stabilizerLevels.firstOrNull { it.id == id } ?: stabilizerLevels[1]
+
+    fun applyEase(curveId: String, rawT: Float): Float {
+        val t = rawT.coerceIn(0f, 1f)
+        return when (curveId) {
+            "linear" -> t
+            "ease_in" -> t * t
+            "ease_out" -> 1f - (1f - t) * (1f - t)
+            "cubic" -> if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
+            "bounce" -> {
+                val c1 = 1.70158f
+                val c3 = c1 + 1f
+                1f + c3 * (t - 1f).let { it * it * it } + c1 * (t - 1f).let { it * it }
+            }
+            else -> t * t * (3f - 2f * t) // ease_in_out
+        }
+    }
 
     val chromaKeyColors = listOf(
         ChromaKeyColorPreset("green", "Green", 0xFF00B140L),

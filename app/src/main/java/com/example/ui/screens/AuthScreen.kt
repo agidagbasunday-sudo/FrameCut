@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Hd
-import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,38 +45,43 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import kotlinx.coroutines.delay
 import com.example.R
 import com.example.core.GoogleSignInButton
 import com.example.core.attemptAutoSignIn
-import com.example.ui.theme.ElectricCoral
-import com.example.ui.theme.LuminousTeal
+import com.example.ui.theme.DeepPinkBottom
+import com.example.ui.theme.DeepPinkTop
+import com.example.ui.theme.PrimaryAccent
+import com.example.ui.theme.SecondaryAccent
+import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioSurface
-import com.example.ui.theme.StudioSurfaceBorder
 import com.example.ui.theme.StudioVoid
+import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
+    onSkip: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Wait for first frame and WMS SurfaceSyncGroup to settle before triggering Credential Manager IPC
+    if (onSkip != null) {
+        androidx.activity.compose.BackHandler(onBack = onSkip)
+    }
+
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        delay(600L)
+        delay(400L)
         val credentialManager = CredentialManager.create(context)
         attemptAutoSignIn(
             context = context,
@@ -86,54 +92,17 @@ fun AuthScreen(
         )
     }
 
-    val previewBackdrop = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_sample_live_stage)
-    } else null
-    val previewLogo = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_framecut_icon)
-    } else null
-
-    val backdropRequest = remember(context) {
-        ImageRequest.Builder(context)
-            .data(R.drawable.img_sample_live_stage)
-            .size(720, 1280)
-            .crossfade(false)
-            .build()
-    }
-    val logoRequest = remember(context) {
-        ImageRequest.Builder(context)
-            .data(R.drawable.img_framecut_icon)
-            .size(256, 256)
-            .crossfade(false)
-            .build()
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(StudioVoid),
-    ) {
-        AsyncImage(
-            model = backdropRequest,
-            contentDescription = null,
-            placeholder = previewBackdrop,
-            error = previewBackdrop,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to StudioVoid.copy(alpha = 0.55f),
-                        0.45f to StudioVoid.copy(alpha = 0.72f),
-                        1f to StudioVoid.copy(alpha = 0.97f),
-                    )
+            .background(
+                Brush.verticalGradient(
+                    0f to DeepPinkTop,
+                    0.5f to StudioVoid,
+                    1f to DeepPinkBottom,
                 )
-        )
-
+            ),
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
@@ -141,26 +110,46 @@ fun AuthScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 24.dp, vertical = 28.dp)
+                .padding(horizontal = 24.dp, vertical = 20.dp)
                 .widthIn(max = 520.dp)
                 .align(Alignment.Center),
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (onSkip != null) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onSkip,
+                        modifier = Modifier.testTag("auth_skip_top_button"),
+                    ) {
+                        Text(
+                            text = "Skip",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SecondaryAccent,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = StudioSurface,
+                    shadowElevation = 12.dp,
                     modifier = Modifier
-                        .size(92.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .border(1.5.dp, LuminousTeal.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
+                        .size(96.dp)
+                        .border(1.5.dp, PrimaryAccent.copy(alpha = 0.55f), RoundedCornerShape(26.dp)),
                 ) {
-                    AsyncImage(
-                        model = logoRequest,
+                    Image(
+                        painter = painterResource(R.drawable.img_framecut_icon),
                         contentDescription = stringResource(R.string.cd_app_logo),
-                        placeholder = previewLogo,
-                        error = previewLogo,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(26.dp)),
                     )
                 }
 
@@ -169,13 +158,14 @@ fun AuthScreen(
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = stringResource(R.string.tagline),
+                    text = "Sign in with Google in one tap to back up your projects — or keep editing freely on this device without an account.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,
@@ -191,16 +181,16 @@ fun AuthScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        CapabilityChip(
-                            icon = Icons.Rounded.Hd,
-                            label = "1080p → 4K AI",
-                            accent = LuminousTeal,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CapabilityChip(
+                        AuthFeatureTile(
                             icon = Icons.Rounded.CloudDone,
                             label = "Cloud Backup",
-                            accent = ElectricCoral,
+                            accent = SecondaryAccent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AuthFeatureTile(
+                            icon = Icons.Rounded.Lock,
+                            label = "Private Vault",
+                            accent = PrimaryAccent,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -208,16 +198,16 @@ fun AuthScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        CapabilityChip(
-                            icon = Icons.Rounded.AutoAwesome,
-                            label = "Auto Captions",
-                            accent = ElectricCoral,
+                        AuthFeatureTile(
+                            icon = Icons.Rounded.Hd,
+                            label = "4K Export",
+                            accent = PrimaryAccent,
                             modifier = Modifier.weight(1f),
                         )
-                        CapabilityChip(
-                            icon = Icons.Rounded.Sensors,
-                            label = "Multi-Live Chat",
-                            accent = LuminousTeal,
+                        AuthFeatureTile(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = "AI Captions",
+                            accent = SecondaryAccent,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -231,14 +221,14 @@ fun AuthScreen(
                 errorMessage?.let { msg ->
                     Surface(
                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                        shape = MaterialTheme.shapes.small,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 12.dp)
                             .border(
                                 1.dp,
-                                MaterialTheme.colorScheme.error.copy(alpha = 0.4f),
-                                MaterialTheme.shapes.small,
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+                                RoundedCornerShape(14.dp),
                             ),
                     ) {
                         Text(
@@ -258,12 +248,31 @@ fun AuthScreen(
                     onAuthError = { msg -> errorMessage = msg },
                 )
 
+                if (onSkip != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onSkip,
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioDivider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("auth_continue_guest_button"),
+                    ) {
+                        Text(
+                            text = "Continue without account",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "Securely backs up projects, transcripts & live analytics to your account.",
+                    text = stringResource(R.string.auth_backup_note),
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary.copy(alpha = 0.8f),
+                    color = TextSecondary.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -272,20 +281,20 @@ fun AuthScreen(
 }
 
 @Composable
-private fun CapabilityChip(
+private fun AuthFeatureTile(
     icon: ImageVector,
     label: String,
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = StudioSurface.copy(alpha = 0.85f),
-        shape = MaterialTheme.shapes.medium,
-        modifier = modifier.border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.medium),
+        color = StudioSurface.copy(alpha = 0.9f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.border(1.dp, StudioDivider, RoundedCornerShape(16.dp)),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
         ) {
             Icon(
                 imageVector = icon,
@@ -297,7 +306,7 @@ private fun CapabilityChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
         }

@@ -13,21 +13,15 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Open, sign-in-free local JSON store inside app-private filesDir so all edits,
- * cutouts, analytics, and live chat messages persist immediately across restarts.
+ * Open, sign-in-free local JSON store inside app-private filesDir so all edits
+ * and cutouts persist immediately across restarts.
  */
 class LocalStudioStore(private val context: Context) {
     private val projectsFile = File(context.filesDir, "framecut_projects.json")
-    private val analyticsFile = File(context.filesDir, "framecut_analytics.json")
-    private val messagesFile = File(context.filesDir, "framecut_live_messages.json")
 
     private val _projects = MutableStateFlow(loadProjects())
-    private val _analytics = MutableStateFlow(loadAnalytics())
-    private val _messages = MutableStateFlow(loadMessages())
 
     fun observeProjects(): Flow<List<VideoProject>> = _projects.asStateFlow()
-    fun observeAnalytics(): Flow<List<AnalyticsRecord>> = _analytics.asStateFlow()
-    fun observeMessages(): Flow<List<LiveChatMessage>> = _messages.asStateFlow()
 
     suspend fun createProject(project: VideoProject): Result<VideoProject> = withContext(Dispatchers.IO) {
         val id = project.id.ifBlank { "local_${UUID.randomUUID().toString().take(8)}" }
@@ -55,69 +49,13 @@ class LocalStudioStore(private val context: Context) {
         Result.success(Unit)
     }
 
-    suspend fun addAnalytics(record: AnalyticsRecord): Result<Unit> = withContext(Dispatchers.IO) {
-        val id = record.id.ifBlank { "an_${UUID.randomUUID().toString().take(8)}" }
-        val now = Timestamp.now()
-        val created = record.copy(id = id, userId = LOCAL_UID, createdAt = now, updatedAt = now)
-        val updatedList = listOf(created) + _analytics.value
-        _analytics.value = updatedList
-        saveAnalytics(updatedList)
+    suspend fun clearAllProjects(): Result<Unit> = withContext(Dispatchers.IO) {
+        _projects.value = emptyList()
+        saveProjects(emptyList())
         Result.success(Unit)
     }
 
-    suspend fun updateAnalytics(
-        recordId: String,
-        views: Long,
-        likes: Long,
-        comments: Long,
-        shares: Long,
-        avgWatchPercent: Double,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val updatedList = _analytics.value.map { r ->
-            if (r.id == recordId) {
-                r.copy(
-                    views = views,
-                    likes = likes,
-                    comments = comments,
-                    shares = shares,
-                    avgWatchPercent = avgWatchPercent,
-                    updatedAt = Timestamp.now(),
-                )
-            } else r
-        }
-        _analytics.value = updatedList
-        saveAnalytics(updatedList)
-        Result.success(Unit)
-    }
-
-    suspend fun addLiveMessage(senderName: String, platform: String, text: String): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val trimmed = text.trim()
-            if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Message cannot be empty"))
-            val msg = LiveChatMessage(
-                id = "msg_${UUID.randomUUID().toString().take(8)}",
-                userId = LOCAL_UID,
-                senderName = senderName.ifBlank { "Creator" }.take(40),
-                platform = platform.takeIf { it in setOf("HOST", "YOUTUBE", "TIKTOK", "INSTAGRAM") } ?: "HOST",
-                text = trimmed.take(280),
-                pinned = false,
-                createdAt = Timestamp.now(),
-            )
-            val updatedList = (_messages.value + msg).takeLast(80)
-            _messages.value = updatedList
-            saveMessages(updatedList)
-            Result.success(Unit)
-        }
-
-    suspend fun togglePinMessage(messageId: String, pinned: Boolean): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val updatedList = _messages.value.map { m ->
-                if (m.id == messageId) m.copy(pinned = pinned) else m
-            }
-            _messages.value = updatedList
-            saveMessages(updatedList)
-            Result.success(Unit)
-        }
+    fun projectsFileSizeBytes(): Long = if (projectsFile.exists()) projectsFile.length() else 0L
 
 
 
@@ -221,6 +159,16 @@ class LocalStudioStore(private val context: Context) {
                             noiseReductionEnabled = o.optBoolean("noiseReductionEnabled", false),
                             noiseReductionStrength = o.optDouble("noiseReductionStrength", 0.55),
                             noiseHighPassEnabled = o.optBoolean("noiseHighPassEnabled", true),
+                            animationId = o.optString("animationId", "none"),
+                            animationDurationSec = o.optDouble("animationDurationSec", 0.8).coerceIn(0.2, 3.0),
+                            easeCurveId = o.optString("easeCurveId", "ease_in_out"),
+                            maskShapeId = o.optString("maskShapeId", "none"),
+                            maskFeather = o.optDouble("maskFeather", 0.0).coerceIn(0.0, 1.0),
+                            stabilizerEnabled = o.optBoolean("stabilizerEnabled", false),
+                            stabilizerLevel = o.optString("stabilizerLevel", "medium"),
+                            voiceEnhancerEnabled = o.optBoolean("voiceEnhancerEnabled", false),
+                            sfxTrackLabel = o.optString("sfxTrackLabel").takeIf { it.isNotBlank() },
+                            sfxTrackUri = o.optString("sfxTrackUri").takeIf { it.isNotBlank() },
                         )
                     )
                 }
@@ -307,6 +255,16 @@ class LocalStudioStore(private val context: Context) {
                     put("noiseReductionEnabled", p.noiseReductionEnabled)
                     put("noiseReductionStrength", p.noiseReductionStrength)
                     put("noiseHighPassEnabled", p.noiseHighPassEnabled)
+                    put("animationId", p.animationId)
+                    put("animationDurationSec", p.animationDurationSec)
+                    put("easeCurveId", p.easeCurveId)
+                    put("maskShapeId", p.maskShapeId)
+                    put("maskFeather", p.maskFeather)
+                    put("stabilizerEnabled", p.stabilizerEnabled)
+                    put("stabilizerLevel", p.stabilizerLevel)
+                    put("voiceEnhancerEnabled", p.voiceEnhancerEnabled)
+                    put("sfxTrackLabel", p.sfxTrackLabel.orEmpty())
+                    put("sfxTrackUri", p.sfxTrackUri.orEmpty())
                 })
             }
             projectsFile.writeText(arr.toString())
@@ -314,113 +272,7 @@ class LocalStudioStore(private val context: Context) {
         }
     }
 
-    private fun loadAnalytics(): List<AnalyticsRecord> {
-        if (!analyticsFile.exists()) {
-            val defaults = defaultAnalytics()
-            saveAnalytics(defaults)
-            return defaults
-        }
-        return try {
-            val arr = JSONArray(analyticsFile.readText())
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        AnalyticsRecord(
-                            id = o.optString("id"),
-                            userId = LOCAL_UID,
-                            projectId = o.optString("projectId").takeIf { it.isNotBlank() },
-                            title = o.optString("title"),
-                            platform = o.optString("platform", PublishPlatform.YOUTUBE.name),
-                            views = o.optLong("views"),
-                            likes = o.optLong("likes"),
-                            comments = o.optLong("comments"),
-                            shares = o.optLong("shares"),
-                            avgWatchPercent = o.optDouble("avgWatchPercent"),
-                            resolution = o.optString("resolution", "1080p"),
-                            publishedAtLabel = o.optString("publishedAtLabel", "Today"),
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            defaultAnalytics()
-        }
-    }
-
-    private fun saveAnalytics(list: List<AnalyticsRecord>) {
-        try {
-            val arr = JSONArray()
-            list.forEach { r ->
-                arr.put(JSONObject().apply {
-                    put("id", r.id)
-                    put("projectId", r.projectId.orEmpty())
-                    put("title", r.title)
-                    put("platform", r.platform)
-                    put("views", r.views)
-                    put("likes", r.likes)
-                    put("comments", r.comments)
-                    put("shares", r.shares)
-                    put("avgWatchPercent", r.avgWatchPercent)
-                    put("resolution", r.resolution)
-                    put("publishedAtLabel", r.publishedAtLabel)
-                })
-            }
-            analyticsFile.writeText(arr.toString())
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun loadMessages(): List<LiveChatMessage> {
-        if (!messagesFile.exists()) {
-            val defaults = defaultMessages()
-            saveMessages(defaults)
-            return defaults
-        }
-        return try {
-            val arr = JSONArray(messagesFile.readText())
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    add(
-                        LiveChatMessage(
-                            id = o.optString("id"),
-                            userId = LOCAL_UID,
-                            senderName = o.optString("senderName", "Host"),
-                            platform = o.optString("platform", "HOST"),
-                            text = o.optString("text"),
-                            pinned = o.optBoolean("pinned", false),
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            defaultMessages()
-        }
-    }
-
-    private fun saveMessages(list: List<LiveChatMessage>) {
-        try {
-            val arr = JSONArray()
-            list.forEach { m ->
-                arr.put(JSONObject().apply {
-                    put("id", m.id)
-                    put("senderName", m.senderName)
-                    put("platform", m.platform)
-                    put("text", m.text)
-                    put("pinned", m.pinned)
-                })
-            }
-            messagesFile.writeText(arr.toString())
-        } catch (_: Exception) {
-        }
-    }
-
     private fun defaultProjects() = emptyList<VideoProject>()
-
-    private fun defaultAnalytics() = emptyList<AnalyticsRecord>()
-
-    private fun defaultMessages() = emptyList<LiveChatMessage>()
 
     companion object {
         const val LOCAL_UID = "local_creator"

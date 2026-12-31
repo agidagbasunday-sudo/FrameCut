@@ -402,12 +402,45 @@ fun VolumeToolPanel(
         Text("CLIP VOLUME & DYNAMICS", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
 
         ProSliderRow(
-            label = "Clip Volume",
+            label = "Clip Volume (up to 200% Boost)",
             value = project.audioVolume.toFloat(),
             valueRange = 0f..2f,
             valueLabel = "${(project.audioVolume * 100).toInt()}%",
         ) { v ->
-            onUpdate { it.copy(audioVolume = v.toDouble()) }
+            onUpdate { it.copy(audioVolume = v.toDouble(), muteOriginalAudio = false) }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(1.0 to "100%", 1.5 to "150%", 2.0 to "200%").forEach { (vol, label) ->
+                FilterChip(
+                    selected = kotlin.math.abs(project.audioVolume - vol) < 0.08,
+                    onClick = {
+                        onUpdate { it.copy(audioVolume = vol, muteOriginalAudio = false) }
+                        onNotice("Volume set to $label")
+                    },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("volume_boost_${(vol * 100).toInt()}"),
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Voice Enhancer", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                Text("Boost vocal clarity & cut low rumble", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+            Switch(
+                checked = project.voiceEnhancerEnabled,
+                onCheckedChange = { on ->
+                    onUpdate { it.copy(voiceEnhancerEnabled = on) }
+                    onNotice(if (on) "Voice Enhancer ON" else "Voice Enhancer OFF")
+                },
+                modifier = Modifier.testTag("volume_voice_enhancer_switch"),
+            )
         }
 
         Row(
@@ -651,6 +684,10 @@ fun MediaToolPanel(
     onDeleteClip: () -> Unit,
     onFreezeFrame: () -> Unit,
     onResetTrim: () -> Unit,
+    onReplaceClip: () -> Unit = {},
+    onSwitchLeft: () -> Unit = {},
+    onSwitchRight: () -> Unit = {},
+    onCaptureFrame: () -> Unit = {},
     onNotice: (String) -> Unit,
 ) {
     val clips = project.resolvedClips()
@@ -673,14 +710,21 @@ fun MediaToolPanel(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Add Clip from Gallery")
+                Text("Add Clip")
+            }
+
+            OutlinedButton(
+                onClick = onReplaceClip,
+                modifier = Modifier.testTag("media_replace_clip_button"),
+            ) {
+                Text("Replace")
             }
 
             OutlinedButton(
                 onClick = onResetTrim,
                 modifier = Modifier.testTag("media_reset_trim_button"),
             ) {
-                Text("Full Length")
+                Text("Full")
             }
         }
 
@@ -704,7 +748,7 @@ fun MediaToolPanel(
             ) {
                 Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Split at ${MediaUtils.formatTimecode(playheadMs)}")
+                Text("Split ${MediaUtils.formatTimecode(playheadMs).take(5)}")
             }
 
             OutlinedButton(
@@ -718,10 +762,29 @@ fun MediaToolPanel(
                 onClick = onFreezeFrame,
                 modifier = Modifier.testTag("media_freeze_button"),
             ) {
-                Text("Freeze Frame")
+                Text("Freeze")
+            }
+
+            OutlinedButton(
+                onClick = onCaptureFrame,
+                modifier = Modifier.testTag("media_capture_button"),
+            ) {
+                Text("Capture")
             }
 
             if (clips.size > 1) {
+                OutlinedButton(
+                    onClick = onSwitchLeft,
+                    modifier = Modifier.testTag("media_switch_left_button"),
+                ) {
+                    Text("⇄ Left")
+                }
+                OutlinedButton(
+                    onClick = onSwitchRight,
+                    modifier = Modifier.testTag("media_switch_right_button"),
+                ) {
+                    Text("Right ⇄")
+                }
                 OutlinedButton(
                     onClick = onDeleteClip,
                     modifier = Modifier.testTag("media_delete_clip_button"),

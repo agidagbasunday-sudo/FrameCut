@@ -7,6 +7,7 @@ import com.example.R
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 sealed interface UiState<out T> {
@@ -45,6 +46,7 @@ data class FilterPreset(
     val contrast: Float,
     val saturation: Float,
     val tintHex: Long = 0x00000000L,
+    val category: String = "Cinematic",
 )
 
 @Immutable
@@ -101,24 +103,34 @@ object StudioCatalog {
     fun exportQualityById(id: String): ExportQualityPreset =
         exportQualities.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: exportQualities[1]
 
+    val filterCategories = listOf("All", "Cinematic", "Vintage", "Vibrant")
+
     val filters = listOf(
-        FilterPreset("original", "Original", 0f, 1.0f, 1.0f),
-        FilterPreset("cine_teal", "Cine Teal", -0.02f, 1.18f, 1.12f, 0x2200E5C4L),
-        FilterPreset("teal_orange", "Teal+Orange", 0.01f, 1.24f, 1.26f, 0x24FF7B2AL),
-        FilterPreset("neon_cyber", "Cyber", 0.04f, 1.28f, 1.42f, 0x24FF3B7FL),
-        FilterPreset("golden_hour", "Golden", 0.06f, 1.12f, 1.28f, 0x28FFB547L),
-        FilterPreset("vintage_90s", "90s Film", 0.03f, 0.94f, 0.82f, 0x28C49A6CL),
-        FilterPreset("moody_dark", "Moody", -0.10f, 1.32f, 0.78f, 0x22101828L),
-        FilterPreset("dreamy_peach", "Peach", 0.07f, 1.04f, 1.16f, 0x24FF9E80L),
-        FilterPreset("noir_bw", "Noir", -0.04f, 1.38f, 0.0f),
-        FilterPreset("kodak_warm", "Kodak", 0.03f, 1.08f, 1.18f, 0x1EFF8844L),
-        FilterPreset("arctic_cool", "Arctic", 0.05f, 1.14f, 0.88f, 0x2244BBFFL),
-        FilterPreset("vivid_pop", "Vivid", 0.02f, 1.22f, 1.55f),
-        FilterPreset("matte_fade", "Matte", 0.05f, 0.86f, 0.86f, 0x18FFFFFFL),
-        FilterPreset("emerald", "Emerald", -0.02f, 1.16f, 1.15f, 0x2410B981L),
-        FilterPreset("sepia_gold", "Sepia", 0.01f, 1.08f, 0.42f, 0x33D99B4EL),
-        FilterPreset("hdr_crisp", "HDR Crisp", 0.03f, 1.36f, 1.34f),
+        FilterPreset("original", "Original", 0f, 1.0f, 1.0f, 0x00000000L, "Basic"),
+        // Cinematic
+        FilterPreset("cine_teal", "Cine Teal", -0.02f, 1.18f, 1.12f, 0x2200E5C4L, "Cinematic"),
+        FilterPreset("teal_orange", "Teal+Orange", 0.01f, 1.24f, 1.26f, 0x24FF7B2AL, "Cinematic"),
+        FilterPreset("moody_dark", "Moody", -0.10f, 1.32f, 0.78f, 0x22101828L, "Cinematic"),
+        FilterPreset("noir_bw", "Noir", -0.04f, 1.38f, 0.0f, 0x00000000L, "Cinematic"),
+        FilterPreset("arctic_cool", "Arctic", 0.05f, 1.14f, 0.88f, 0x2244BBFFL, "Cinematic"),
+        FilterPreset("emerald", "Emerald", -0.02f, 1.16f, 1.15f, 0x2410B981L, "Cinematic"),
+        // Vintage
+        FilterPreset("vintage_90s", "90s Film", 0.03f, 0.94f, 0.82f, 0x28C49A6CL, "Vintage"),
+        FilterPreset("kodak_warm", "Kodak", 0.03f, 1.08f, 1.18f, 0x1EFF8844L, "Vintage"),
+        FilterPreset("matte_fade", "Matte", 0.05f, 0.86f, 0.86f, 0x18FFFFFFL, "Vintage"),
+        FilterPreset("sepia_gold", "Sepia", 0.01f, 1.08f, 0.42f, 0x33D99B4EL, "Vintage"),
+        FilterPreset("dreamy_peach", "Peach", 0.07f, 1.04f, 1.16f, 0x24FF9E80L, "Vintage"),
+        // Vibrant
+        FilterPreset("vivid_pop", "Vivid", 0.02f, 1.22f, 1.55f, 0x00000000L, "Vibrant"),
+        FilterPreset("golden_hour", "Golden", 0.06f, 1.12f, 1.28f, 0x28FFB547L, "Vibrant"),
+        FilterPreset("neon_cyber", "Cyber", 0.04f, 1.28f, 1.42f, 0x24FF3B7FL, "Vibrant"),
+        FilterPreset("hdr_crisp", "HDR Crisp", 0.03f, 1.36f, 1.34f, 0x00000000L, "Vibrant"),
     )
+
+    fun filtersForCategory(category: String): List<FilterPreset> {
+        if (category == "All") return filters
+        return listOf(filters.first()) + filters.filter { it.category == category }
+    }
 
     val transitions = listOf(
         // Basic / Dissolve
@@ -207,6 +219,7 @@ data class VideoProject(
     val effectId: String = "none",
     val effectIntensity: Double = 0.65,
     val speedCurveId: String = "normal",
+    @get:PropertyName("isReversed") @PropertyName("isReversed")
     val isReversed: Boolean = false,
     val freezeFrameCount: Long = 0L,
     // Canvas & Transform
@@ -241,6 +254,7 @@ data class VideoProject(
     val thumbnailPath: String? = null,
     val exportedVideoUri: String? = null,
     val exportedVideoPath: String? = null,
+    @get:PropertyName("isUserImported") @PropertyName("isUserImported")
     val isUserImported: Boolean = false,
     // Chroma Key (Green Screen)
     val chromaKeyEnabled: Boolean = false,
@@ -256,6 +270,17 @@ data class VideoProject(
     val noiseReductionEnabled: Boolean = false,
     val noiseReductionStrength: Double = 0.55,
     val noiseHighPassEnabled: Boolean = true,
+    // Pro Studio Motion, Mask, Stabilizer, Voice Enhancer & SFX
+    val animationId: String = "none",
+    val animationDurationSec: Double = 0.8,
+    val easeCurveId: String = "ease_in_out",
+    val maskShapeId: String = "none",
+    val maskFeather: Double = 0.0,
+    val stabilizerEnabled: Boolean = false,
+    val stabilizerLevel: String = "medium",
+    val voiceEnhancerEnabled: Boolean = false,
+    val sfxTrackLabel: String? = null,
+    val sfxTrackUri: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {

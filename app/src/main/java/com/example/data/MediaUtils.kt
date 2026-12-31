@@ -100,6 +100,38 @@ object MediaUtils {
         )
     }
 
+    suspend fun captureAndSaveFrame(
+        context: Context,
+        project: VideoProject,
+        playheadMs: Long,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bitmap = loadFrameOrPoster(context, project, playheadMs, maxDimension = 1920)
+                ?: error("No video frame available to capture.")
+            val fileName = "FrameCut_${System.currentTimeMillis()}.png"
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/FrameCut")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not create image entry in gallery.")
+            resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } ?: error("Could not write PNG frame.")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            fileName
+        }
+    }
+
     fun formatTimecode(ms: Long): String {
         val clamped = ms.coerceAtLeast(0L)
         val totalSec = clamped / 1000L
