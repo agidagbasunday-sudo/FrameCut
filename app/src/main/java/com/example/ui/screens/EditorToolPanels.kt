@@ -369,17 +369,19 @@ fun TranscribeToolPanel(
     voiceNotes: String,
     transcriptState: AiTaskState<AiTranscriptResult>,
     onVoiceNotesChange: (String) -> Unit,
+    onCaptionTextChange: (String) -> Unit,
     onStartDictation: () -> Unit,
     onRunAiTranscribe: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("AUTOMATIC AI TRANSCRIPTION", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+        Text("AI CAPTIONS · REVIEW BEFORE EXPORT", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
 
         OutlinedTextField(
             value = voiceNotes,
             onValueChange = onVoiceNotesChange,
-            label = { Text("Optional voiceover / spoken cue notes") },
-            placeholder = { Text("Tap mic to dictate or let AI analyze the clip...") },
+            label = { Text("Optional dictated dialogue") },
+            placeholder = { Text("Dictate the words spoken in the clip for more accurate subtitles.") },
+            supportingText = { Text("AI suggestions use the preview frame and these notes, not the clip audio.") },
             maxLines = 3,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -418,10 +420,23 @@ fun TranscribeToolPanel(
                 } else {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Auto-Transcribe")
+                    Text("Generate Captions")
                 }
             }
         }
+
+        OutlinedTextField(
+            value = project.transcriptText.orEmpty(),
+            onValueChange = onCaptionTextChange,
+            label = { Text("Editable subtitle cues") },
+            placeholder = { Text("Generate captions, then edit each line here.") },
+            supportingText = { Text("Use one caption per line; keep timestamps to control when each caption appears.") },
+            minLines = 2,
+            maxLines = 6,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("caption_editor_field"),
+        )
 
         when (transcriptState) {
             is AiTaskState.Error -> {

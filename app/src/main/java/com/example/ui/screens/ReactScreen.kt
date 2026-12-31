@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FiberManualRecord
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
@@ -83,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.EditorCatalog
 import com.example.data.MediaImporter
 import com.example.data.MediaUtils
 import com.example.data.ReactLayout
@@ -127,6 +132,9 @@ fun ReactScreen(
         overlayMask: String,
         thumbnailPath: String?,
         aspectRatio: String,
+        overlayScale: Double,
+        overlayX: Double,
+        overlayY: Double,
     ) -> Unit,
     onNotice: (String) -> Unit,
 ) {
@@ -164,8 +172,9 @@ fun ReactScreen(
     var restartSignal by remember { mutableIntStateOf(0) }
 
     var activeSticker by remember { mutableStateOf<String?>(null) }
-    var pipOffsetX by remember { mutableFloatStateOf(0f) }
-    var pipOffsetY by remember { mutableFloatStateOf(0f) }
+    var pipXFrac by remember { mutableFloatStateOf(0.72f) }
+    var pipYFrac by remember { mutableFloatStateOf(0.28f) }
+    var pipScale by remember { mutableFloatStateOf(1f) }
 
     // Loaded downloaded video state (independent of demo projects)
     var loadedTitle by remember(activeProject?.id) {
@@ -429,7 +438,7 @@ fun ReactScreen(
         }
 
         // Reaction Stage
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -438,188 +447,233 @@ fun ReactScreen(
                 .background(Color(0xFF070A0E))
                 .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.large),
         ) {
-            when (layoutMode) {
-                ReactLayout.BUBBLE_PIP -> {
-                    ReactSourceStage(
-                        clips = reactClips,
-                        isPlaying = isVideoPlaying,
-                        volume = sourceVolume,
-                        muted = sourceMuted,
-                        seekRequestMs = seekRequestMs,
-                        restartSignal = restartSignal,
-                        isImporting = isImporting,
-                        onSeekConsumed = { seekRequestMs = null },
-                        onPositionChanged = { ms -> sourcePositionMs = ms },
-                        onPickGallery = {
-                            galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
-                        onError = onNotice,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    // Draggable live facecam bubble
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(14.dp)
-                            .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
-                            .size(width = 116.dp, height = 154.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(
-                                2.5.dp,
-                                if (isRecording) LivePulseRed else LuminousTeal,
-                                RoundedCornerShape(16.dp),
-                            )
-                            .pointerInput(Unit) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    pipOffsetX += dragAmount.x
-                                    pipOffsetY += dragAmount.y
-                                }
-                            },
-                    ) {
-                        ReactorCameraTile(
-                            hasPermission = hasCameraPermission,
-                            useFrontCamera = useFrontCamera,
-                            cameraError = cameraError,
-                            onCameraError = { cameraError = it },
-                            onVideoCaptureReady = { vc -> videoCaptureRef = vc },
-                            onRequestPermission = {
-                                permissionLauncher.launch(
-                                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                )
-                            },
-                        )
-                    }
-                }
+            val density = LocalDensity.current
+            val outputRatio = when (pickedAspect) {
+                "16:9" -> 16f / 9f
+                "1:1" -> 1f
+                "4:5" -> 4f / 5f
+                "21:9" -> 21f / 9f
+                else -> 9f / 16f
+            }
+            val outputWidth = minOf(maxWidth, maxHeight * outputRatio)
+            val outputHeight = outputWidth / outputRatio
+            val maxPipScale = minOf(
+                1.8f,
+                outputWidth / 116.dp,
+                outputHeight / 154.dp,
+            ).coerceAtLeast(0f)
+            val actualPipScale = pipScale.coerceAtMost(maxPipScale)
+            val pipWidth = 116.dp * actualPipScale
+            val pipHeight = 154.dp * actualPipScale
+            val insetX = minOf(14.dp, ((outputWidth - pipWidth) / 2f).coerceAtLeast(0.dp))
+            val insetY = minOf(14.dp, ((outputHeight - pipHeight) / 2f).coerceAtLeast(0.dp))
+            val outputWidthPx = with(density) { outputWidth.toPx().coerceAtLeast(1f) }
+            val outputHeightPx = with(density) { outputHeight.toPx().coerceAtLeast(1f) }
+            val pipWidthPx = with(density) { pipWidth.toPx() }
+            val pipHeightPx = with(density) { pipHeight.toPx() }
+            val minPipX = with(density) { (insetX.toPx() + pipWidthPx / 2f) / outputWidthPx }
+            val maxPipX = 1f - minPipX
+            val minPipY = with(density) { (insetY.toPx() + pipHeightPx / 2f) / outputHeightPx }
+            val maxPipY = 1f - minPipY
+            val pipLeftPx = pipXFrac.coerceIn(minPipX, maxPipX) * outputWidthPx - pipWidthPx / 2f
+            val pipTopPx = pipYFrac.coerceIn(minPipY, maxPipY) * outputHeightPx - pipHeightPx / 2f
 
-                ReactLayout.SPLIT_VERTICAL -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            ReactSourceStage(
-                                clips = reactClips,
-                                isPlaying = isVideoPlaying,
-                                volume = sourceVolume,
-                                muted = sourceMuted,
-                                seekRequestMs = seekRequestMs,
-                                restartSignal = restartSignal,
-                                isImporting = isImporting,
-                                onSeekConsumed = { seekRequestMs = null },
-                                onPositionChanged = { ms -> sourcePositionMs = ms },
-                                onPickGallery = {
-                                    galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                },
-                                onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
-                                onError = onNotice,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(if (isRecording) LivePulseRed else ElectricCoral)
-                        )
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            ReactorCameraTile(
-                                hasPermission = hasCameraPermission,
-                                useFrontCamera = useFrontCamera,
-                                cameraError = cameraError,
-                                onCameraError = { cameraError = it },
-                                onVideoCaptureReady = { vc -> videoCaptureRef = vc },
-                                onRequestPermission = {
-                                    permissionLauncher.launch(
-                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-
-                ReactLayout.SPLIT_HORIZONTAL -> {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            ReactSourceStage(
-                                clips = reactClips,
-                                isPlaying = isVideoPlaying,
-                                volume = sourceVolume,
-                                muted = sourceMuted,
-                                seekRequestMs = seekRequestMs,
-                                restartSignal = restartSignal,
-                                isImporting = isImporting,
-                                onSeekConsumed = { seekRequestMs = null },
-                                onPositionChanged = { ms -> sourcePositionMs = ms },
-                                onPickGallery = {
-                                    galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                },
-                                onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
-                                onError = onNotice,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .width(2.dp)
-                                .background(if (isRecording) LivePulseRed else LuminousTeal)
-                        )
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            ReactorCameraTile(
-                                hasPermission = hasCameraPermission,
-                                useFrontCamera = useFrontCamera,
-                                cameraError = cameraError,
-                                onCameraError = { cameraError = it },
-                                onVideoCaptureReady = { vc -> videoCaptureRef = vc },
-                                onRequestPermission = {
-                                    permissionLauncher.launch(
-                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                    )
-                                },
-                            )
-                        }
-                    }
+            LaunchedEffect(pipScale, outputWidth, outputHeight) {
+                if (outputWidth > 0.dp && outputHeight > 0.dp) {
+                    pipScale = pipScale.coerceAtMost(maxPipScale)
+                    pipXFrac = pipXFrac.coerceIn(minPipX, maxPipX)
+                    pipYFrac = pipYFrac.coerceIn(minPipY, maxPipY)
                 }
             }
 
-            // Countdown Overlay (3-2-1)
-            if (countdownSec > 0) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(StudioVoid.copy(alpha = 0.55f)),
-                ) {
-                    Text(
-                        text = "$countdownSec",
-                        style = MaterialTheme.typography.displayLarge,
-                        color = ElectricCoral,
-                        fontWeight = FontWeight.Black,
-                    )
-                }
-            }
-
-            // Pop sticker overlay
-            androidx.compose.animation.AnimatedVisibility(
-                visible = activeSticker != null,
-                enter = scaleIn() + fadeIn(),
-                exit = scaleOut() + fadeOut(),
+            Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(16.dp),
+                    .size(width = outputWidth, height = outputHeight),
             ) {
-                Surface(
-                    color = ElectricCoral,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.border(2.dp, AmberGold, RoundedCornerShape(14.dp)),
+                when (layoutMode) {
+                    ReactLayout.BUBBLE_PIP -> {
+                        ReactSourceStage(
+                            clips = reactClips,
+                            isPlaying = isVideoPlaying,
+                            volume = sourceVolume,
+                            muted = sourceMuted,
+                            seekRequestMs = seekRequestMs,
+                            restartSignal = restartSignal,
+                            isImporting = isImporting,
+                            onSeekConsumed = { seekRequestMs = null },
+                            onPositionChanged = { ms -> sourcePositionMs = ms },
+                            onPickGallery = {
+                                galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
+                            onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                            onError = onNotice,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        // Draggable live facecam bubble
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(pipLeftPx.roundToInt(), pipTopPx.roundToInt()) }
+                                .size(width = pipWidth, height = pipHeight)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(
+                                    2.5.dp,
+                                    if (isRecording) LivePulseRed else LuminousTeal,
+                                    RoundedCornerShape(16.dp),
+                                )
+                                .pointerInput(outputWidthPx, outputHeightPx, minPipX, maxPipX, minPipY, maxPipY) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        pipXFrac = (pipXFrac + dragAmount.x / outputWidthPx).coerceIn(minPipX, maxPipX)
+                                        pipYFrac = (pipYFrac + dragAmount.y / outputHeightPx).coerceIn(minPipY, maxPipY)
+                                    }
+                                }
+                                .testTag("react_camera_pip"),
+                        ) {
+                            ReactorCameraTile(
+                                hasPermission = hasCameraPermission,
+                                useFrontCamera = useFrontCamera,
+                                cameraError = cameraError,
+                                onCameraError = { cameraError = it },
+                                onVideoCaptureReady = { vc -> videoCaptureRef = vc },
+                                onRequestPermission = {
+                                    permissionLauncher.launch(
+                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    ReactLayout.SPLIT_VERTICAL -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                ReactSourceStage(
+                                    clips = reactClips,
+                                    isPlaying = isVideoPlaying,
+                                    volume = sourceVolume,
+                                    muted = sourceMuted,
+                                    seekRequestMs = seekRequestMs,
+                                    restartSignal = restartSignal,
+                                    isImporting = isImporting,
+                                    onSeekConsumed = { seekRequestMs = null },
+                                    onPositionChanged = { ms -> sourcePositionMs = ms },
+                                    onPickGallery = {
+                                        galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    },
+                                    onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                                    onError = onNotice,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(if (isRecording) LivePulseRed else ElectricCoral)
+                            )
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                ReactorCameraTile(
+                                    hasPermission = hasCameraPermission,
+                                    useFrontCamera = useFrontCamera,
+                                    cameraError = cameraError,
+                                    onCameraError = { cameraError = it },
+                                    onVideoCaptureReady = { vc -> videoCaptureRef = vc },
+                                    onRequestPermission = {
+                                        permissionLauncher.launch(
+                                            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    ReactLayout.SPLIT_HORIZONTAL -> {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                ReactSourceStage(
+                                    clips = reactClips,
+                                    isPlaying = isVideoPlaying,
+                                    volume = sourceVolume,
+                                    muted = sourceMuted,
+                                    seekRequestMs = seekRequestMs,
+                                    restartSignal = restartSignal,
+                                    isImporting = isImporting,
+                                    onSeekConsumed = { seekRequestMs = null },
+                                    onPositionChanged = { ms -> sourcePositionMs = ms },
+                                    onPickGallery = {
+                                        galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    },
+                                    onPickFiles = { filesPicker.launch(arrayOf("video/*")) },
+                                    onError = onNotice,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(2.dp)
+                                    .background(if (isRecording) LivePulseRed else LuminousTeal)
+                            )
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                ReactorCameraTile(
+                                    hasPermission = hasCameraPermission,
+                                    useFrontCamera = useFrontCamera,
+                                    cameraError = cameraError,
+                                    onCameraError = { cameraError = it },
+                                    onVideoCaptureReady = { vc -> videoCaptureRef = vc },
+                                    onRequestPermission = {
+                                        permissionLauncher.launch(
+                                            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Countdown Overlay (3-2-1)
+                if (countdownSec > 0) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(StudioVoid.copy(alpha = 0.55f)),
+                    ) {
+                        Text(
+                            text = "$countdownSec",
+                            style = MaterialTheme.typography.displayLarge,
+                            color = ElectricCoral,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
+
+                // Pop sticker overlay
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = activeSticker != null,
+                    enter = scaleIn() + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(16.dp),
                 ) {
-                    Text(
-                        text = activeSticker.orEmpty(),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
-                    )
+                    Surface(
+                        color = ElectricCoral,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(2.dp, AmberGold, RoundedCornerShape(14.dp)),
+                    ) {
+                        Text(
+                            text = activeSticker.orEmpty(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
+                        )
+                    }
                 }
             }
         }
@@ -716,6 +770,9 @@ fun ReactScreen(
                                 if (layoutMode == ReactLayout.BUBBLE_PIP) "circle" else "rounded",
                                 pickedThumbPath,
                                 pickedAspect,
+                                if (layoutMode == ReactLayout.BUBBLE_PIP) (0.56f * pipScale).coerceIn(0.25f, 1f).toDouble() else 0.56,
+                                if (layoutMode == ReactLayout.BUBBLE_PIP) pipXFrac.toDouble() else 0.72,
+                                if (layoutMode == ReactLayout.BUBBLE_PIP) pipYFrac.toDouble() else 0.28,
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
@@ -764,6 +821,73 @@ fun ReactScreen(
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            if (layoutMode == ReactLayout.BUBBLE_PIP) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    IconButton(
+                        onClick = { pipScale = (pipScale - 0.15f).coerceAtLeast(0.7f) },
+                        modifier = Modifier.testTag("react_camera_size_down"),
+                    ) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Make facecam smaller", tint = TextSecondary)
+                    }
+                    Text(
+                        text = "Facecam ${(pipScale * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                    IconButton(
+                        onClick = { pipScale = (pipScale + 0.15f).coerceAtMost(1.8f) },
+                        modifier = Modifier.testTag("react_camera_size_up"),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Make facecam larger", tint = LuminousTeal)
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "OUTPUT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+                EditorCatalog.aspectRatios.forEach { ratio ->
+                    val selected = pickedAspect == ratio
+                    Surface(
+                        color = if (selected) LuminousTeal.copy(alpha = 0.16f) else StudioSurfaceRaised,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(
+                                1.dp,
+                                if (selected) LuminousTeal else StudioSurfaceBorder,
+                                RoundedCornerShape(999.dp),
+                            )
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                pickedAspect = ratio
+                                onNotice("Reaction output set to $ratio.")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("react_aspect_${ratio.replace(':', '_')}"),
+                    ) {
+                        Text(
+                            text = ratio,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) LuminousTeal else TextSecondary,
                         )
                     }
                 }
@@ -899,6 +1023,9 @@ fun ReactScreen(
                             if (layoutMode == ReactLayout.BUBBLE_PIP) "circle" else "rounded",
                             pickedThumbPath,
                             pickedAspect,
+                            if (layoutMode == ReactLayout.BUBBLE_PIP) (0.56f * pipScale).coerceIn(0.25f, 1f).toDouble() else 0.56,
+                            if (layoutMode == ReactLayout.BUBBLE_PIP) pipXFrac.toDouble() else 0.72,
+                            if (layoutMode == ReactLayout.BUBBLE_PIP) pipYFrac.toDouble() else 0.28,
                         )
                     },
                     modifier = Modifier

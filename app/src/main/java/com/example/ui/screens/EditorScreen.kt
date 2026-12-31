@@ -716,7 +716,13 @@ fun EditorScreen(
         else -> 0f
     }
 
-    val activeCaptionLine = remember(project.transcriptText, playheadMs, project.durationMs) {
+    val captionDurationMs = project.trimmedDurationMs()
+    val activeCaptionLine = remember(
+        project.transcriptText,
+        playheadMs,
+        project.trimStartMs,
+        captionDurationMs,
+    ) {
         val lines = project.transcriptText
             ?.lines()
             ?.map { it.trim() }
@@ -724,10 +730,26 @@ fun EditorScreen(
             .orEmpty()
         if (lines.isEmpty()) null
         else {
-            val fraction = (playheadMs - project.trimStartMs).toFloat() /
-                project.trimmedDurationMs().coerceAtLeast(1000L).toFloat()
-            val idx = (fraction * lines.size).toInt().coerceIn(0, lines.lastIndex)
-            lines[idx].replace(Regex("^\\d{2}:\\d{2}\\s*"), "")
+            val timestampedLines = lines.mapNotNull { line ->
+                val match = Regex("""^((?:\d{2}:)?\d{2}:\d{2})\s*(.*)$""").matchEntire(line)
+                    ?: return@mapNotNull null
+                val parts = match.groupValues[1].split(':').mapNotNull(String::toLongOrNull)
+                if (parts.size !in 2..3) return@mapNotNull null
+                val seconds = if (parts.size == 3) {
+                    parts[0] * 3600L + parts[1] * 60L + parts[2]
+                } else {
+                    parts[0] * 60L + parts[1]
+                }
+                seconds * 1000L to match.groupValues[2].trim()
+            }
+            if (timestampedLines.isNotEmpty()) {
+                val elapsedMs = (playheadMs - project.trimStartMs).coerceAtLeast(0L)
+                (timestampedLines.lastOrNull { it.first <= elapsedMs } ?: timestampedLines.first()).second
+            } else {
+                val fraction = (playheadMs - project.trimStartMs).toFloat() /
+                    captionDurationMs.coerceAtLeast(1000L).toFloat()
+                lines[(fraction * lines.size).toInt().coerceIn(0, lines.lastIndex)]
+            }
         }
     }
 
@@ -943,7 +965,7 @@ fun EditorScreen(
 
             Box(
                 modifier = Modifier
-                    .padding(horizontal = if (isFullScreenPreview) 4.dp else 12.dp, vertical = if (isFullScreenPreview) 8.dp else 10.dp)
+                    .padding(horizontal = if (isFullScreenPreview) 4.dp else 6.dp, vertical = if (isFullScreenPreview) 4.dp else 6.dp)
                     .aspectRatio(monitorRatio)
                     .clip(previewMaskShape(project.maskShapeId))
                     .background(Color.Black),
@@ -2052,6 +2074,9 @@ fun EditorScreen(
                                 voiceNotes = voiceNotes,
                                 transcriptState = transcriptState,
                                 onVoiceNotesChange = { voiceNotes = it },
+                                onCaptionTextChange = { text ->
+                                    applyEdit { it.copy(transcriptText = text) }
+                                },
                                 onStartDictation = {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context,

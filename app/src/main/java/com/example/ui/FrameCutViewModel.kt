@@ -290,6 +290,9 @@ class FrameCutViewModel(
         isUserImported: Boolean = !sourceUri.isNullOrBlank(),
         overlayUri: String? = null,
         overlayMask: String = "rounded",
+        overlayScale: Double? = null,
+        overlayX: Double = 0.72,
+        overlayY: Double = 0.28,
         onCreated: (VideoProject) -> Unit = {},
     ) {
         val prefs = settingsState.value
@@ -331,9 +334,9 @@ class FrameCutViewModel(
                 clips = initialClips,
                 overlayUri = overlayUri,
                 overlayMask = overlayMask,
-                overlayScale = if (reactionProject) 0.56 else 0.42,
-                overlayX = 0.72,
-                overlayY = 0.28,
+                overlayScale = (overlayScale ?: if (reactionProject) 0.56 else 0.42).coerceIn(0.25, 1.0),
+                overlayX = overlayX.coerceIn(0.1, 0.9),
+                overlayY = overlayY.coerceIn(0.1, 0.9),
                 isUserImported = isUserImported,
             )
 
@@ -536,8 +539,12 @@ class FrameCutViewModel(
             try {
                 val result = aiRepository.generateAutoTranscript(project, spokenNotes, frameBitmap)
                 _transcriptState.value = AiTaskState.Success(result)
+                val subtitleLines = result.cues
+                    .mapNotNull { cue ->
+                        cue.text.trim().takeIf { it.isNotEmpty() }?.let { "${cue.timestamp.trim()} $it" }
+                    }
                 val updated = project.copy(
-                    transcriptText = result.fullText,
+                    transcriptText = subtitleLines.joinToString("\n").ifBlank { result.fullText },
                     hashtags = result.hashtags,
                     status = if (cloudRepository != null) ProjectStatus.SYNCED.name else project.status,
                 )
