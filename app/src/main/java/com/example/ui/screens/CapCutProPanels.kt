@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.ContentCut
+import com.example.data.MediaUtils
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
@@ -386,6 +388,361 @@ fun EffectsToolPanel(
         }
     }
 }
+
+@Composable
+fun VolumeToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("CLIP VOLUME & DYNAMICS", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+
+        ProSliderRow(
+            label = "Clip Volume",
+            value = project.audioVolume.toFloat(),
+            valueRange = 0f..2f,
+            valueLabel = "${(project.audioVolume * 100).toInt()}%",
+        ) { v ->
+            onUpdate { it.copy(audioVolume = v.toDouble()) }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Mute Original Audio", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                Text("Silence clip mic track completely", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+            Switch(
+                checked = project.muteOriginalAudio,
+                onCheckedChange = { m ->
+                    onUpdate { it.copy(muteOriginalAudio = m) }
+                    if (m) onNotice("Clip original audio muted.")
+                    else onNotice("Clip audio restored.")
+                },
+                modifier = Modifier.testTag("mute_audio_switch"),
+            )
+        }
+
+        ProSliderRow(
+            label = "Audio Fade In",
+            value = project.audioFadeInSec.toFloat(),
+            valueRange = 0f..5f,
+            valueLabel = String.format(Locale.US, "%.1fs", project.audioFadeInSec),
+        ) { v ->
+            onUpdate { it.copy(audioFadeInSec = v.toDouble()) }
+        }
+
+        ProSliderRow(
+            label = "Audio Fade Out",
+            value = project.audioFadeOutSec.toFloat(),
+            valueRange = 0f..5f,
+            valueLabel = String.format(Locale.US, "%.1fs", project.audioFadeOutSec),
+        ) { v ->
+            onUpdate { it.copy(audioFadeOutSec = v.toDouble()) }
+        }
+
+        // Background Noise Reduction Studio Card
+        Surface(
+            color = if (project.noiseReductionEnabled) Color(0xFF0C2229) else StudioSurfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (project.noiseReductionEnabled) LuminousTeal else StudioSurfaceBorder,
+                    RoundedCornerShape(12.dp),
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val floorDb = -(project.noiseReductionStrength * 28.0).toInt()
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "NOISE REDUCTION",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LuminousTeal,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (project.noiseReductionEnabled) {
+                                "Active · ${floorDb} dB background floor"
+                            } else {
+                                "Removes hiss, fan hum, wind & room noise"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = project.noiseReductionEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate { it.copy(noiseReductionEnabled = enabled) }
+                            if (enabled) onNotice("Noise Reduction ON — real-time cleanup active.")
+                        },
+                        modifier = Modifier.testTag("volume_noise_reduction_toggle"),
+                    )
+                }
+
+                if (project.noiseReductionEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Light" to 0.30, "Studio" to 0.60, "Heavy" to 0.90).forEach { (label, level) ->
+                            val selected = kotlin.math.abs(project.noiseReductionStrength - level) < 0.08
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onUpdate { it.copy(noiseReductionStrength = level) } },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("volume_nr_preset_${label.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    ProSliderRow(
+                        label = "Suppression",
+                        value = project.noiseReductionStrength.toFloat(),
+                        valueRange = 0.05f..1f,
+                        valueLabel = "${(project.noiseReductionStrength * 100).toInt()}%",
+                        onValueChange = { v -> onUpdate { it.copy(noiseReductionStrength = v.toDouble()) } },
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Low-Cut Rumble Filter (85 Hz)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text("Cuts wind gusts, desk thumps & AC hum", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        Switch(
+                            checked = project.noiseHighPassEnabled,
+                            onCheckedChange = { hp -> onUpdate { it.copy(noiseHighPassEnabled = hp) } },
+                            modifier = Modifier.testTag("volume_noise_highpass_toggle"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5-Band Parametric Audio Equalizer Studio Card
+        val safeBands = remember(project.eqBandsDb) {
+            List(5) { idx -> project.eqBandsDb.getOrElse(idx) { 0.0 }.toFloat().coerceIn(-12f, 12f) }
+        }
+        val isEqActive = safeBands.any { kotlin.math.abs(it) >= 0.1f }
+
+        Surface(
+            color = StudioSurfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (isEqActive) AmberGold else StudioSurfaceBorder,
+                    RoundedCornerShape(12.dp),
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "5-BAND EQUALIZER (EQ)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberGold,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isEqActive) "Live biquad EQ · ${EditorCatalog.eqPresetById(project.eqPresetId).label}"
+                            else "Flat studio response (±12 dB)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdate {
+                                it.copy(
+                                    eqPresetId = "flat",
+                                    eqBandsDb = listOf(0.0, 0.0, 0.0, 0.0, 0.0),
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("volume_eq_reset_button"),
+                    ) {
+                        Text("Flat")
+                    }
+                }
+
+                // Preset Chips
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    EditorCatalog.eqPresets.forEach { preset ->
+                        FilterChip(
+                            selected = project.eqPresetId == preset.id,
+                            onClick = {
+                                onUpdate {
+                                    it.copy(
+                                        eqPresetId = preset.id,
+                                        eqBandsDb = preset.bandsDb.map { it.toDouble() },
+                                    )
+                                }
+                                onNotice("EQ preset: ${preset.label}")
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("volume_eq_preset_${preset.id}"),
+                        )
+                    }
+                }
+
+                // 5 Frequency Band Sliders (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz)
+                val bandLabels = listOf("60 Hz (Sub)", "230 Hz (Bass)", "910 Hz (Mids)", "3.6 kHz (Presence)", "14 kHz (Air)")
+                safeBands.forEachIndexed { idx, gainDb ->
+                    ProSliderRow(
+                        label = bandLabels.getOrElse(idx) { "Band $idx" },
+                        value = gainDb,
+                        valueRange = -12f..12f,
+                        valueLabel = String.format(Locale.US, "%+.1f dB", gainDb),
+                        onValueChange = { newVal ->
+                            val updated = safeBands.toMutableList()
+                            updated[idx] = newVal
+                            onUpdate {
+                                it.copy(
+                                    eqPresetId = "custom",
+                                    eqBandsDb = updated.map { b -> b.toDouble() },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MediaToolPanel(
+    project: VideoProject,
+    playheadMs: Long,
+    onAddClip: () -> Unit,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+    onSplit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDeleteClip: () -> Unit,
+    onFreezeFrame: () -> Unit,
+    onResetTrim: () -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    val clips = project.resolvedClips()
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("TIMELINE MEDIA & CLIPS", style = MaterialTheme.typography.labelSmall, color = LuminousTeal)
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Button(
+                onClick = onAddClip,
+                colors = ButtonDefaults.buttonColors(containerColor = LuminousTeal, contentColor = StudioVoid),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("media_add_clip_button"),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Clip from Gallery")
+            }
+
+            OutlinedButton(
+                onClick = onResetTrim,
+                modifier = Modifier.testTag("media_reset_trim_button"),
+            ) {
+                Text("Full Length")
+            }
+        }
+
+        // Clip count & actions
+        Text(
+            text = "Active Clips (${clips.size.coerceAtLeast(1)})",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Button(
+                onClick = onSplit,
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCoral),
+                modifier = Modifier.testTag("media_split_button"),
+            ) {
+                Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Split at ${MediaUtils.formatTimecode(playheadMs)}")
+            }
+
+            OutlinedButton(
+                onClick = onDuplicate,
+                modifier = Modifier.testTag("media_duplicate_button"),
+            ) {
+                Text("Duplicate")
+            }
+
+            OutlinedButton(
+                onClick = onFreezeFrame,
+                modifier = Modifier.testTag("media_freeze_button"),
+            ) {
+                Text("Freeze Frame")
+            }
+
+            if (clips.size > 1) {
+                OutlinedButton(
+                    onClick = onDeleteClip,
+                    modifier = Modifier.testTag("media_delete_clip_button"),
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = ElectricCoral, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Delete", color = ElectricCoral)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CropToolPanel(
+    project: VideoProject,
+    onUpdate: ((VideoProject) -> VideoProject) -> Unit,
+) {
+    CanvasTransformToolPanel(project = project, onUpdate = onUpdate)
+}
+
 
 @Composable
 fun AdjustProToolPanel(

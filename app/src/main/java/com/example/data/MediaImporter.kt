@@ -33,6 +33,9 @@ data class ImportedVideoInfo(
     val rotationDeg: Int,
     val aspectRatio: String,
     val thumbnailPath: String?,
+    val originalContentUri: String? = null,
+    val videoMime: String? = null,
+    val codecSummary: String? = null,
 )
 
 data class ImportedAssetInfo(
@@ -44,7 +47,8 @@ data class ImportedAssetInfo(
 
 /**
  * Copies user-selected gallery media into app-private storage so temporary Photo Picker
- * URI permissions can never expire across Activity recreations or app restarts.
+ * URI permissions can never expire across Activity recreations or app restarts, while
+ * preserving the original content:// URI and validating byte integrity & codec support.
  */
 object MediaImporter {
     private const val TAG = "MediaImporter"
@@ -57,7 +61,7 @@ object MediaImporter {
     fun isReadableUri(context: Context, uriString: String?): Boolean {
         if (uriString.isNullOrBlank()) return false
         return try {
-            val uri = Uri.parse(uriString)
+            val uri = VideoCodecCompatibility.parseMediaUri(uriString) ?: return false
             if (uri.scheme.equals("file", ignoreCase = true)) {
                 val path = uri.path ?: return false
                 File(path).let { it.exists() && it.length() > 0L }
@@ -73,6 +77,22 @@ object MediaImporter {
         withContext(Dispatchers.IO) {
             runCatching {
                 val resolver = context.contentResolver
+                val originalUriStr = uri.toString()
+
+                // Attempt persistable read grant when picker supports it (e.g. OpenDocument)
+                if (uri.scheme.equals("content", ignoreCase = true)) {
+                    runCatching {
+                        resolver.takePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+
+                val expectedBytes = runCatching {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                }.getOrDefault(-1L)
+
                 val rawName = queryDisplayName(context, uri) ?: "Video_${System.currentTimeMillis()}"
                 val mime = resolver.getType(uri).orEmpty()
                 val ext = resolveExtension(rawName, mime, fallback = "mp4")
@@ -85,11 +105,23 @@ object MediaImporter {
                     FileOutputStream(targetFile).use { output ->
                         input.copyTo(output, bufferSize = 64 * 1024)
                     }
-                } ?: error("Unable to open the selected video file.")
+                } ?: error("Unable to open the selected video via ContentResolver.")
 
                 if (!targetFile.exists() || targetFile.length() == 0L) {
                     targetFile.delete()
                     error("Copied video file is empty.")
+                }
+
+                // Detect truncated reads vs source descriptor size
+                val useUriString = if (expectedBytes > 0L && targetFile.length() < expectedBytes) {
+                    Log.w(
+                        TAG,
+                        "Copied size (${targetFile.length()}) < expected ($expectedBytes); keeping original content:// URI",
+                    )
+                    targetFile.delete()
+                    originalUriStr
+                } else {
+                    Uri.fromFile(targetFile).toString()
                 }
 
                 val retriever = MediaMetadataRetriever()
@@ -100,7 +132,12 @@ object MediaImporter {
                 var thumbPath: String? = null
 
                 try {
-                    retriever.setDataSource(targetFile.absolutePath)
+                    val dataUri = VideoCodecCompatibility.parseMediaUri(useUriString)
+                    if (dataUri != null && dataUri.scheme.equals("file", ignoreCase = true) && dataUri.path != null) {
+                        retriever.setDataSource(dataUri.path)
+                    } else if (dataUri != null) {
+                        retriever.setDataSource(context, dataUri)
+                    }
                     durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.coerceIn(1000L, 36_000_000L) ?: 15000L
                     width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -119,7 +156,7 @@ object MediaImporter {
                         frame.recycle()
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Metadata extraction warning for ${targetFile.name}", e)
+                    Log.w(TAG, "Metadata extraction warning for $useUriString", e)
                 } finally {
                     try {
                         retriever.release()
@@ -127,6 +164,7 @@ object MediaImporter {
                     }
                 }
 
+                val inspection = VideoCodecCompatibility.inspectMedia(context, useUriString)
                 val dispW = if (rotation == 90 || rotation == 270) height else width
                 val dispH = if (rotation == 90 || rotation == 270) width else height
                 val ratio = dispW.toFloat() / dispH.toFloat()
@@ -139,15 +177,18 @@ object MediaImporter {
                 }
 
                 ImportedVideoInfo(
-                    localUri = Uri.fromFile(targetFile).toString(),
-                    localPath = targetFile.absolutePath,
+                    localUri = useUriString,
+                    localPath = if (useUriString == originalUriStr) originalUriStr else targetFile.absolutePath,
                     title = cleanTitle,
-                    durationMs = durationMs,
+                    durationMs = if (inspection.durationMs >= 1000L) inspection.durationMs else durationMs,
                     width = dispW,
                     height = dispH,
                     rotationDeg = rotation,
                     aspectRatio = aspectLabel,
                     thumbnailPath = thumbPath,
+                    originalContentUri = originalUriStr,
+                    videoMime = inspection.videoMime,
+                    codecSummary = inspection.compatibilityNote,
                 )
             }
         }

@@ -129,18 +129,7 @@ class FrameCutViewModel(
         _bannerMessage.value = message
     }
 
-    fun loadStarterPack() {
-        viewModelScope.launch {
-            _isSyncing.value = true
-            val result = localStore.loadStarterPack()
-            _isSyncing.value = false
-            result.onSuccess {
-                _bannerMessage.value = "Starter studio reel & analytics loaded."
-            }.onFailure { err ->
-                _bannerMessage.value = err.message ?: "Failed to load starter projects."
-            }
-        }
-    }
+
 
     fun createProjectFromImport(
         title: String,

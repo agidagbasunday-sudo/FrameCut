@@ -119,15 +119,7 @@ class LocalStudioStore(private val context: Context) {
             Result.success(Unit)
         }
 
-    suspend fun loadStarterPack(): Result<Unit> = withContext(Dispatchers.IO) {
-        val p = defaultProjects()
-        val a = defaultAnalytics()
-        _projects.value = p
-        _analytics.value = a
-        saveProjects(p)
-        saveAnalytics(a)
-        Result.success(Unit)
-    }
+
 
     private fun loadProjects(): List<VideoProject> {
         if (!projectsFile.exists()) {
@@ -155,7 +147,7 @@ class LocalStudioStore(private val context: Context) {
                             userId = LOCAL_UID,
                             title = o.optString("title", "Untitled Edit"),
                             sourceUri = o.optString("sourceUri").takeIf { it.isNotBlank() },
-                            thumbnailKey = o.optString("thumbnailKey", "neon_city"),
+                            thumbnailKey = o.optString("thumbnailKey", ""),
                             durationMs = o.optLong("durationMs", 15000L),
                             trimStartMs = o.optLong("trimStartMs", 0L),
                             trimEndMs = o.optLong("trimEndMs", 15000L),
@@ -424,125 +416,11 @@ class LocalStudioStore(private val context: Context) {
         }
     }
 
-    private fun defaultProjects() = listOf(
-        VideoProject(
-            id = "starter_neon",
-            userId = LOCAL_UID,
-            title = "Tokyo Rain Night Reel",
-            thumbnailKey = "neon_city",
-            durationMs = 24000L,
-            trimStartMs = 0L,
-            trimEndMs = 21000L,
-            aspectRatio = "9:16",
-            filterId = "cine_teal",
-            transitionId = "whip_zoom",
-            resolution = "4K",
-            upscaleEnabled = true,
-            fps = 60L,
-            transcriptText = "00:00 Rain turns every alley into a neon mirror.\n00:07 Color graded in Cine Teal and upscaled to 4K.\n00:14 Watch the full cut before you miss the drop.",
-            hashtags = listOf("#CineTeal", "#TokyoNight", "#4KReel"),
-            status = ProjectStatus.SYNCED.name,
-            clipCount = 3L,
-        ),
-        VideoProject(
-            id = "starter_alpine",
-            userId = LOCAL_UID,
-            title = "Alpine Golden Hour Drone",
-            thumbnailKey = "alpine_drone",
-            durationMs = 32000L,
-            trimStartMs = 2000L,
-            trimEndMs = 30000L,
-            aspectRatio = "16:9",
-            filterId = "golden_hour",
-            transitionId = "crossfade",
-            resolution = "4K",
-            upscaleEnabled = true,
-            fps = 30L,
-            transcriptText = "00:00 Above the cloud deck right as golden hour hits.\n00:12 Smooth crossfades keep the horizon breathing.\n00:22 Save this for your next travel edit.",
-            hashtags = listOf("#DroneCinematography", "#GoldenHour", "#4K"),
-            status = ProjectStatus.EXPORTED.name,
-            clipCount = 4L,
-        ),
-        VideoProject(
-            id = "starter_desk",
-            userId = LOCAL_UID,
-            title = "Studio Mic Breakdown",
-            thumbnailKey = "creator_desk",
-            durationMs = 18000L,
-            trimStartMs = 0L,
-            trimEndMs = 18000L,
-            aspectRatio = "9:16",
-            filterId = "kodak_warm",
-            transitionId = "slide_left",
-            resolution = "1080p",
-            upscaleEnabled = false,
-            fps = 60L,
-            hashtags = listOf("#CreatorSetup", "#TechShorts"),
-            status = ProjectStatus.DRAFT.name,
-            clipCount = 2L,
-        ),
-    )
+    private fun defaultProjects() = emptyList<VideoProject>()
 
-    private fun defaultAnalytics() = listOf(
-        AnalyticsRecord(
-            id = "st_yt",
-            userId = LOCAL_UID,
-            title = "Tokyo Rain Night Reel",
-            platform = PublishPlatform.YOUTUBE.name,
-            views = 18420L,
-            likes = 2140L,
-            comments = 186L,
-            shares = 412L,
-            avgWatchPercent = 78.4,
-            resolution = "4K",
-            publishedAtLabel = "Dec 24",
-        ),
-        AnalyticsRecord(
-            id = "st_tt",
-            userId = LOCAL_UID,
-            title = "Instant React: Drone Drop",
-            platform = PublishPlatform.TIKTOK.name,
-            views = 42910L,
-            likes = 6830L,
-            comments = 540L,
-            shares = 1290L,
-            avgWatchPercent = 86.2,
-            resolution = "1080p",
-            publishedAtLabel = "Dec 25",
-        ),
-        AnalyticsRecord(
-            id = "st_ig",
-            userId = LOCAL_UID,
-            title = "Alpine Golden Hour Cut",
-            platform = PublishPlatform.INSTAGRAM.name,
-            views = 26350L,
-            likes = 3920L,
-            comments = 248L,
-            shares = 890L,
-            avgWatchPercent = 71.5,
-            resolution = "4K",
-            publishedAtLabel = "Dec 26",
-        ),
-    )
+    private fun defaultAnalytics() = emptyList<AnalyticsRecord>()
 
-    private fun defaultMessages() = listOf(
-        LiveChatMessage(
-            id = "st_m1",
-            userId = LOCAL_UID,
-            senderName = "MayaVFX",
-            platform = "YOUTUBE",
-            text = "That Cine Teal LUT looks unreal in 4K!",
-            pinned = false,
-        ),
-        LiveChatMessage(
-            id = "st_m2",
-            userId = LOCAL_UID,
-            senderName = "ClipKing",
-            platform = "TIKTOK",
-            text = "Can you show the BG remover settings?",
-            pinned = true,
-        ),
-    )
+    private fun defaultMessages() = emptyList<LiveChatMessage>()
 
     companion object {
         const val LOCAL_UID = "local_creator"

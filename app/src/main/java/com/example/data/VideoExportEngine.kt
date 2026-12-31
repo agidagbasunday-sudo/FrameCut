@@ -226,6 +226,12 @@ object VideoExportEngine {
                                 transformer.cancel()
                             } catch (_: Exception) {
                             }
+                            try {
+                                if (outFile.exists()) {
+                                    outFile.delete()
+                                }
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 } catch (e: Exception) {

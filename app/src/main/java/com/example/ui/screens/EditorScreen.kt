@@ -54,12 +54,35 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.example.ui.theme.PrimaryAccent
+import com.example.ui.theme.SecondaryAccent
+import com.example.ui.theme.StudioDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,6 +108,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,23 +156,28 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sin
 
-private enum class EditorTab(val label: String, val icon: ImageVector) {
-    EDIT("Split", Icons.Rounded.ContentCut),
-    SPEED("Speed", Icons.Rounded.Speed),
-    TEXT("Text", Icons.Rounded.TextFields),
-    STICKERS("Stickers", Icons.Rounded.EmojiEmotions),
-    EFFECTS("Effects", Icons.Rounded.AutoAwesome),
-    FILTERS("Filters", Icons.Rounded.FilterVintage),
-    ADJUST("Adjust", Icons.Rounded.Tune),
+private enum class EditorCategory(val label: String, val icon: ImageVector) {
+    EDIT("Edit", Icons.Rounded.ContentCut),
     AUDIO("Audio", Icons.Rounded.AudioFile),
-    OVERLAY("Overlay", Icons.Rounded.Layers),
-    CANVAS("Canvas", Icons.Rounded.AspectRatio),
-    KEYFRAME("Keyframe", Icons.Rounded.Diamond),
-    TRANSITIONS("Transitions", Icons.Rounded.SwapHoriz),
-    TRANSCRIBE("Captions", Icons.Rounded.Subtitles),
-    EXPORT("Export", Icons.Rounded.IosShare),
+    TEXT("Text", Icons.Rounded.TextFields),
+    LOOKS("Looks", Icons.Rounded.FilterVintage),
+    MORE("More", Icons.Rounded.MoreHoriz),
 }
 
+private enum class EditorTab(val label: String, val icon: ImageVector, val category: EditorCategory) {
+    MEDIA("Media", Icons.Rounded.MovieCreation, EditorCategory.EDIT),
+    SPEED("Speed", Icons.Rounded.Speed, EditorCategory.EDIT),
+    CROP("Crop", Icons.Rounded.Crop, EditorCategory.EDIT),
+    AUDIO("Music", Icons.Rounded.AudioFile, EditorCategory.AUDIO),
+    VOLUME("Volume & EQ", Icons.Rounded.VolumeUp, EditorCategory.AUDIO),
+    TEXT("Text", Icons.Rounded.TextFields, EditorCategory.TEXT),
+    FILTERS("Filters", Icons.Rounded.FilterVintage, EditorCategory.LOOKS),
+    ADJUST("Adjust", Icons.Rounded.Tune, EditorCategory.LOOKS),
+    EFFECTS("Effects", Icons.Rounded.AutoAwesome, EditorCategory.LOOKS),
+    TRANSITIONS("Transitions", Icons.Rounded.SwapHoriz, EditorCategory.LOOKS),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(
     project: VideoProject?,
@@ -171,7 +200,10 @@ fun EditorScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var activeTab by remember { mutableStateOf(EditorTab.EDIT) }
+    var activeTab by remember { mutableStateOf(EditorTab.MEDIA) }
+    var activeSheetCategory by remember { mutableStateOf<EditorCategory?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    var showExportDialog by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var playheadMs by remember(project.id) { mutableLongStateOf(project.trimStartMs) }
     var transitionPulse by remember { mutableStateOf(false) }
@@ -191,6 +223,10 @@ fun EditorScreen(
     val transitionPreviewAnim = remember { Animatable(0f) }
     var seekRequestMs by remember(project.id) { mutableStateOf<Long?>(null) }
     var playerError by remember(project.id, project.sourceUri) { mutableStateOf<String?>(null) }
+    var playerDiagnostic by remember(project.id, project.sourceUri) { mutableStateOf<com.example.data.PlaybackDiagnosticReport?>(null) }
+    var playerRetrySignal by remember(project.id, project.sourceUri) { mutableStateOf(0) }
+    var isTranscodingCompat by remember(project.id, project.sourceUri) { mutableStateOf(false) }
+    var compatProgress by remember(project.id, project.sourceUri) { mutableFloatStateOf(0f) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var filmstrip by remember(project.id, project.sourceUri) { mutableStateOf<List<android.graphics.Bitmap>>(emptyList()) }
     var realWaveform by remember(project.id, project.sourceUri) { mutableStateOf<List<Float>>(emptyList()) }
@@ -402,6 +438,39 @@ fun EditorScreen(
         }
     }
 
+    val mediaAddClipPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = MediaImporter.importVideo(context, uri)
+                imported.onSuccess { info ->
+                    val newClip = TimelineClip(
+                        id = "clip_${System.currentTimeMillis()}_${activeClips.size}",
+                        sourceUri = info.localUri,
+                        title = info.title,
+                        thumbnailPath = info.thumbnailPath,
+                        sourceDurationMs = info.durationMs,
+                        inMs = 0L,
+                        outMs = info.durationMs,
+                    )
+                    val updated = activeClips + newClip
+                    applyEdit { p ->
+                        p.copy(
+                            clips = updated,
+                            clipCount = updated.size.toLong(),
+                            durationMs = updated.sumOf { it.trimmedDurationMs() },
+                            trimEndMs = updated.sumOf { it.trimmedDurationMs() },
+                        )
+                    }
+                    onNotice("Added clip: ${info.title}")
+                }.onFailure { err ->
+                    onNotice(err.localizedMessage ?: "Could not import clip.")
+                }
+            }
+        }
+    }
+
     val activeFilter = StudioCatalog.filterById(project.filterId)
     val combinedBrightness = (project.brightness.toFloat() + activeFilter.brightness).coerceIn(-0.6f, 0.6f)
     val combinedContrast = (project.contrast.toFloat() * activeFilter.contrast).coerceIn(0.4f, 2.2f)
@@ -493,6 +562,67 @@ fun EditorScreen(
         else -> 9f / 16f
     }
 
+    val performSplit: () -> Unit = {
+        if (hasRealVideo) {
+            val list = activeClips.toMutableList()
+            var acc = 0L
+            var splitDone = false
+            for (i in list.indices) {
+                val c = list[i]
+                val clipDur = c.trimmedDurationMs()
+                val startGlobal = acc
+                val endGlobal = acc + clipDur
+                if (playheadMs > startGlobal + 250L && playheadMs < endGlobal - 250L) {
+                    val localCutMs = c.inMs + (playheadMs - startGlobal)
+                    val first = c.copy(
+                        id = "clip_${System.currentTimeMillis()}_${i}a",
+                        outMs = localCutMs,
+                    )
+                    val second = c.copy(
+                        id = "clip_${System.currentTimeMillis()}_${i}b",
+                        inMs = localCutMs,
+                    )
+                    list.removeAt(i)
+                    list.add(i, second)
+                    list.add(i, first)
+                    selectedClipIndex = i + 1
+                    splitDone = true
+                    break
+                }
+                acc = endGlobal
+            }
+            if (!splitDone) {
+                val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                val c = list[idx]
+                if (c.trimmedDurationMs() < 600L) {
+                    onNotice("Clip is too short to split further.")
+                } else {
+                    val midMs = c.inMs + (c.trimmedDurationMs() / 2L)
+                    val first = c.copy(id = "clip_${System.currentTimeMillis()}_a", outMs = midMs)
+                    val second = c.copy(id = "clip_${System.currentTimeMillis()}_b", inMs = midMs)
+                    list.removeAt(idx)
+                    list.add(idx, second)
+                    list.add(idx, first)
+                    selectedClipIndex = idx + 1
+                    splitDone = true
+                }
+            }
+            if (splitDone) {
+                applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                transitionPulse = true
+                onNotice("Split clip into ${list.size} real segments at ${MediaUtils.formatTimecode(playheadMs)}.")
+            }
+        } else {
+            if (project.clipCount >= 20L) {
+                onNotice("Maximum of 20 clip segments reached.")
+            } else {
+                applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                transitionPulse = true
+                onNotice("Split clip at ${MediaUtils.formatTimecode(playheadMs)}.")
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -569,17 +699,37 @@ fun EditorScreen(
                     Icon(
                         imageVector = Icons.Rounded.Save,
                         contentDescription = stringResource(R.string.cd_cloud_sync),
-                        tint = LuminousTeal,
+                        tint = SecondaryAccent,
+                    )
+                }
+                Button(
+                    onClick = { showExportDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryAccent, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .testTag("editor_header_export_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.IosShare,
+                        contentDescription = "Export Video",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Export",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
         }
 
-        // Scrollable Workspace (Live Preview + Multi-Track Timeline + Active Tool Drawer)
+        // Workspace (Large Central Preview + Playback Controls + Multi-Track Timeline)
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -588,7 +738,8 @@ fun EditorScreen(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(238.dp)
+                    .weight(1f)
+                    .heightIn(min = 180.dp)
                     .clip(MaterialTheme.shapes.large)
                     .background(Color(0xFF06080C))
                     .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.large),
@@ -631,8 +782,10 @@ fun EditorScreen(
                                 selectedClipIndex = clipIdx
                             },
                             onError = { err -> playerError = err },
+                            onErrorDiagnostic = { report -> playerDiagnostic = report },
                             colorMatrixValues = colorMatrixValues,
                             blurRadiusPx = liveBlurPx,
+                            retrySignal = playerRetrySignal,
                             chromaKeyEnabled = project.chromaKeyEnabled,
                             chromaKeyParams = chromaKeyParams,
                             chromaKeyBgUri = project.chromaKeyBgUri,
@@ -650,17 +803,115 @@ fun EditorScreen(
                                 .background(Color(0xFF141821))
                                 .padding(12.dp),
                         ) {
-                            Text(
-                                text = "Video playback error: $playerError",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ElectricCoral,
-                                textAlign = TextAlign.Center,
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = if (isTranscodingCompat) {
+                                        "Converting to compatible H.264... ${(compatProgress * 100).toInt()}%"
+                                    } else {
+                                        playerError.orEmpty()
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isTranscodingCompat) LuminousTeal else ElectricCoral,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!isTranscodingCompat && playerDiagnostic != null) {
+                                    Text(
+                                        text = playerDiagnostic!!.conciseDetails(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (!isTranscodingCompat) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            color = StudioSurfaceRaised,
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .border(1.dp, StudioSurfaceBorder, RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    playerError = null
+                                                    playerDiagnostic = null
+                                                    playerRetrySignal++
+                                                }
+                                                .testTag("playback_retry_button")
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = "Retry",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        val failingUri = activeClips.firstOrNull()?.sourceUri ?: project.sourceUri
+                                        if (!failingUri.isNullOrBlank() && (playerDiagnostic?.canOfferTranscode != false)) {
+                                            Surface(
+                                                color = LuminousTeal,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        scope.launch {
+                                                            isTranscodingCompat = true
+                                                            compatProgress = 0f
+                                                            val res = com.example.data.VideoCodecCompatibility.transcodeToCompatibleH264(
+                                                                context = context,
+                                                                sourceUriString = failingUri,
+                                                                onProgress = { p -> compatProgress = p },
+                                                            )
+                                                            isTranscodingCompat = false
+                                                            res.onSuccess { compatFile ->
+                                                                val compatUri = android.net.Uri.fromFile(compatFile).toString()
+                                                                applyEdit { p ->
+                                                                    val updatedClips = p.resolvedClips().map { c ->
+                                                                        if (c.sourceUri == failingUri) {
+                                                                            c.copy(sourceUri = compatUri)
+                                                                        } else c
+                                                                    }
+                                                                    p.copy(
+                                                                        sourceUri = compatUri,
+                                                                        clips = updatedClips,
+                                                                    )
+                                                                }
+                                                                playerError = null
+                                                                playerDiagnostic = null
+                                                                playerRetrySignal++
+                                                                onNotice("Converted compatible H.264 copy (original video preserved).")
+                                                            }.onFailure { err ->
+                                                                onNotice(err.localizedMessage ?: "Compatibility conversion failed.")
+                                                            }
+                                                        }
+                                                    }
+                                                    .testTag("playback_convert_h264_button")
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Convert to H.264",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = StudioVoid,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else {
                         FrameCutPosterImage(
                             project = project,
-                            contentDescription = "Demo scene preview",
+                            contentDescription = "Project preview",
                             colorFilter = colorFilter,
                             modifier = transformModifier,
                         )
@@ -727,10 +978,12 @@ fun EditorScreen(
                         onSelectText = { id ->
                             selectedTextId = id
                             activeTab = EditorTab.TEXT
+                            activeSheetCategory = EditorCategory.TEXT
                         },
                         onSelectSticker = { id ->
                             selectedStickerId = id
-                            activeTab = EditorTab.STICKERS
+                            activeTab = EditorTab.TEXT
+                            activeSheetCategory = EditorCategory.TEXT
                         },
                         onMoveText = { id, nx, ny ->
                             applyEdit { p ->
@@ -880,6 +1133,7 @@ fun EditorScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 activeTab = EditorTab.TRANSITIONS
+                                activeSheetCategory = EditorCategory.LOOKS
                                 transitionPreviewToken++
                             }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -902,67 +1156,6 @@ fun EditorScreen(
                 }
             }
 
-            val performSplit: () -> Unit = {
-                if (hasRealVideo) {
-                    val list = activeClips.toMutableList()
-                    var acc = 0L
-                    var splitDone = false
-                    for (i in list.indices) {
-                        val c = list[i]
-                        val clipDur = c.trimmedDurationMs()
-                        val startGlobal = acc
-                        val endGlobal = acc + clipDur
-                        if (playheadMs > startGlobal + 250L && playheadMs < endGlobal - 250L) {
-                            val localCutMs = c.inMs + (playheadMs - startGlobal)
-                            val first = c.copy(
-                                id = "clip_${System.currentTimeMillis()}_${i}a",
-                                outMs = localCutMs,
-                            )
-                            val second = c.copy(
-                                id = "clip_${System.currentTimeMillis()}_${i}b",
-                                inMs = localCutMs,
-                            )
-                            list.removeAt(i)
-                            list.add(i, second)
-                            list.add(i, first)
-                            selectedClipIndex = i + 1
-                            splitDone = true
-                            break
-                        }
-                        acc = endGlobal
-                    }
-                    if (!splitDone) {
-                        // Fallback: split the currently selected clip cleanly in half
-                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
-                        val c = list[idx]
-                        if (c.trimmedDurationMs() < 600L) {
-                            onNotice("Clip is too short to split further.")
-                        } else {
-                            val midMs = c.inMs + (c.trimmedDurationMs() / 2L)
-                            val first = c.copy(id = "clip_${System.currentTimeMillis()}_a", outMs = midMs)
-                            val second = c.copy(id = "clip_${System.currentTimeMillis()}_b", inMs = midMs)
-                            list.removeAt(idx)
-                            list.add(idx, second)
-                            list.add(idx, first)
-                            selectedClipIndex = idx + 1
-                            splitDone = true
-                        }
-                    }
-                    if (splitDone) {
-                        applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
-                        transitionPulse = true
-                        onNotice("Split clip into ${list.size} real segments at ${MediaUtils.formatTimecode(playheadMs)}.")
-                    }
-                } else {
-                    if (project.clipCount >= 20L) {
-                        onNotice("Maximum of 20 clip segments reached.")
-                    } else {
-                        applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
-                        transitionPulse = true
-                        onNotice("Split demo clip at ${MediaUtils.formatTimecode(playheadMs)}.")
-                    }
-                }
-            }
 
             // Multi-Track Timeline
             InteractiveTimeline(
@@ -980,6 +1173,7 @@ fun EditorScreen(
                 onSelectBoundary = { bIdx ->
                     selectedBoundaryIndex = bIdx
                     activeTab = EditorTab.TRANSITIONS
+                    activeSheetCategory = EditorCategory.LOOKS
                     val cuts = TransitionEngine.boundaryPositionsMs(activeClips)
                     cuts.getOrNull(bIdx)?.let { cutMs ->
                         playheadMs = cutMs
@@ -1069,329 +1263,401 @@ fun EditorScreen(
                 },
             )
 
-            // Active Tool Drawer
-            Surface(
-                color = StudioSurface,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.large),
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    when (activeTab) {
-                        EditorTab.EDIT -> TrimToolPanel(
-                            project = project,
-                            playheadMs = playheadMs,
-                            onUpdate = applyEdit,
-                            onSplit = performSplit,
-                            onDuplicate = {
-                                if (hasRealVideo) {
-                                    val list = activeClips.toMutableList()
-                                    val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
-                                    val copy = list[idx].copy(id = "clip_${System.currentTimeMillis()}_dup")
-                                    list.add(idx + 1, copy)
-                                    applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
-                                    onNotice("Duplicated clip #${idx + 1}.")
-                                } else {
-                                    applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
-                                    onNotice("Duplicated clip segment.")
-                                }
-                            },
-                            onDeleteClip = {
-                                if (hasRealVideo) {
-                                    if (activeClips.size <= 1) {
-                                        onNotice("Cannot delete the only clip in the project.")
-                                    } else {
-                                        val list = activeClips.toMutableList()
-                                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
-                                        list.removeAt(idx)
-                                        selectedClipIndex = (idx - 1).coerceAtLeast(0)
-                                        applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
-                                        onNotice("Deleted clip #${idx + 1}.")
-                                    }
-                                } else {
-                                    applyEdit { p -> p.copy(clipCount = (p.clipCount - 1L).coerceAtLeast(1L)) }
-                                    onNotice("Removed clip segment.")
-                                }
-                            },
-                            onFreezeFrame = {
-                                isPlaying = false
-                                freezeBadgeVisible = true
-                                if (hasRealVideo) seekRequestMs = playheadMs
-                                applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
-                                onNotice("Frozen at ${MediaUtils.formatTimecode(playheadMs)}.")
-                            },
-                        )
-
-                        EditorTab.SPEED -> SpeedCurveToolPanel(
-                            project = project,
-                            playFrac = playFrac,
-                            onUpdate = applyEdit,
-                            onFreezeFrame = {
-                                isPlaying = false
-                                freezeBadgeVisible = true
-                                if (hasRealVideo) seekRequestMs = playheadMs
-                                applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
-                                onNotice("Frozen frame held at ${MediaUtils.formatTimecode(playheadMs)}.")
-                            },
-                        )
-
-                        EditorTab.TEXT -> TextToolPanel(
-                            project = project,
-                            selectedTextId = selectedTextId,
-                            onSelectText = { selectedTextId = it },
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.STICKERS -> StickersToolPanel(
-                            project = project,
-                            selectedStickerId = selectedStickerId,
-                            onSelectSticker = { selectedStickerId = it },
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.EFFECTS -> EffectsToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                            onNotice = onNotice,
-                        )
-
-                        EditorTab.FILTERS -> FiltersToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.ADJUST -> AdjustProToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.AUDIO -> AudioToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                            onNotice = onNotice,
-                        )
-
-                        EditorTab.OVERLAY -> OverlayPipToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                            onNotice = onNotice,
-                        )
-
-                        EditorTab.CANVAS -> CanvasTransformToolPanel(
-                            project = project,
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.KEYFRAME -> KeyframeToolPanel(
-                            project = project,
-                            playFrac = playFrac,
-                            onJumpToFrac = { frac ->
-                                val targetMs = (frac * safeDur).toLong().coerceIn(0L, safeDur.toLong())
-                                playheadMs = targetMs
-                                if (hasRealVideo) seekRequestMs = targetMs
-                            },
-                            onUpdate = applyEdit,
-                        )
-
-                        EditorTab.TRANSITIONS -> TransitionLibraryPanel(
-                            activeTransitionId = selectedBoundaryTransitionId,
-                            activeDurationMs = selectedBoundaryDurationMs,
-                            clipCount = if (hasRealVideo) activeClips.size else project.clipCount.toInt(),
-                            selectedBoundaryIndex = safeBoundaryIdx,
-                            onSelectTransition = { id ->
-                                val defaultDur = StudioCatalog.transitionById(id).defaultDurationMs
-                                    .let { if (it > 0L) it else selectedBoundaryDurationMs }
-                                if (activeClips.size >= 2) {
-                                    val list = activeClips.toMutableList()
-                                    val bIdx = safeBoundaryIdx
-                                    list[bIdx] = list[bIdx].copy(
-                                        transitionAfterId = id,
-                                        transitionDurationMs = defaultDur.coerceIn(200L, 1500L),
-                                    )
-                                    applyEdit { it.copy(clips = list, transitionId = id) }
-                                } else {
-                                    defaultTransitionDurationMs = defaultDur.coerceIn(200L, 1500L)
-                                    applyEdit { it.copy(transitionId = id) }
-                                }
-                                transitionPreviewToken++
-                            },
-                            onDurationChange = { durMs ->
-                                val clamped = durMs.coerceIn(200L, 1500L)
-                                if (activeClips.size >= 2) {
-                                    val list = activeClips.toMutableList()
-                                    val bIdx = safeBoundaryIdx
-                                    list[bIdx] = list[bIdx].copy(transitionDurationMs = clamped)
-                                    applyEdit { it.copy(clips = list) }
-                                } else {
-                                    defaultTransitionDurationMs = clamped
-                                }
-                                transitionPreviewToken++
-                            },
-                            onApplyToAll = {
-                                if (activeClips.size >= 2) {
-                                    val updated = activeClips.map { c ->
-                                        c.copy(
-                                            transitionAfterId = selectedBoundaryTransitionId,
-                                            transitionDurationMs = selectedBoundaryDurationMs,
-                                        )
-                                    }
-                                    applyEdit { it.copy(clips = updated, transitionId = selectedBoundaryTransitionId) }
-                                    onNotice("Applied ${StudioCatalog.transitionById(selectedBoundaryTransitionId).label} to all ${activeClips.size - 1} cuts.")
-                                    transitionPreviewToken++
-                                }
-                            },
-                            onPreview = {
-                                transitionPreviewToken++
-                            },
-                        )
-
-                        EditorTab.TRANSCRIBE -> TranscribeToolPanel(
-                            project = project,
-                            voiceNotes = voiceNotes,
-                            transcriptState = transcriptState,
-                            onVoiceNotesChange = { voiceNotes = it },
-                            onStartDictation = {
-                                val hasMic = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasMic) {
-                                    try {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(
-                                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                                            )
-                                            putExtra(
-                                                RecognizerIntent.EXTRA_PROMPT,
-                                                "Speak voiceover for auto-captions"
-                                            )
-                                        }
-                                        speechLauncher.launch(intent)
-                                    } catch (_: Exception) {
-                                        onNotice("Speech dictation is unavailable on this device.")
-                                    }
-                                } else {
-                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            },
-                            onRunAiTranscribe = {
-                                scope.launch {
-                                    val frame = MediaUtils.loadFrameOrPoster(
-                                        context,
-                                        project,
-                                        timeMs = playheadMs,
-                                        maxDimension = 512,
-                                    )
-                                    onRunTranscribe(voiceNotes, frame)
-                                }
-                            },
-                        )
-
-                        EditorTab.EXPORT -> ExportToolPanel(
-                            project = project,
-                            isExporting = isExporting,
-                            exportProgress = exportProgress,
-                            onUpdate = applyEdit,
-                            onStartExport = {
-                                if (isExporting) return@ExportToolPanel
-                                if (!hasRealVideo) {
-                                    onNotice("Import a real video from your phone gallery to render an MP4.")
-                                    return@ExportToolPanel
-                                }
-                                exportJob = scope.launch {
-                                    isExporting = true
-                                    exportProgress = 0.02f
-                                    val result = VideoExportEngine.exportProjectToMp4(
-                                        context = context,
-                                        project = project,
-                                        onProgress = { pct -> exportProgress = pct },
-                                    )
-                                    isExporting = false
-                                    result.onSuccess { outcome ->
-                                        onUpdateDraft {
-                                            it.copy(
-                                                status = ProjectStatus.EXPORTED.name,
-                                                exportedVideoUri = outcome.shareUri.toString(),
-                                                exportedVideoPath = outcome.internalFile.absolutePath,
-                                            )
-                                        }
-                                        onSaveCloud(ProjectStatus.EXPORTED)
-                                        onNotice(
-                                            "Saved ${outcome.displayName} (${VideoExportEngine.formatFileSize(outcome.sizeBytes)}) to Movies/FrameCut."
-                                        )
-                                    }.onFailure { err ->
-                                        exportProgress = 0f
-                                        if (err !is kotlinx.coroutines.CancellationException) {
-                                            onNotice(err.localizedMessage ?: "Export failed. Try 1080p or check free storage.")
-                                        }
-                                    }
-                                    exportJob = null
-                                }
-                            },
-                            onCancelExport = {
-                                exportJob?.cancel()
-                                exportJob = null
-                                isExporting = false
-                                exportProgress = 0f
-                                onNotice("Export cancelled.")
-                            },
-                            onOpenPublish = { platform ->
-                                selectedPlatform = platform
-                                showPublishSheet = true
-                                onGenerateCaption(platform)
-                            },
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Scrollable CapCut Bottom Tool Bar
+        // Five-Category Bottom Studio Toolbar
         Surface(
             color = StudioSurface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, StudioSurfaceBorder),
+                .border(1.dp, StudioDivider),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                EditorTab.entries.forEach { tab ->
-                    val selected = tab == activeTab
-                    val tint = if (selected) ElectricCoral else TextSecondary
+                EditorCategory.entries.forEach { category ->
+                    val selected = activeSheetCategory == category
+                    val tint = if (selected) PrimaryAccent else TextSecondary
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
+                            .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (selected) ElectricCoral.copy(alpha = 0.14f) else Color.Transparent
+                                if (selected) PrimaryAccent.copy(alpha = 0.16f) else Color.Transparent
                             )
-                            .clickable { activeTab = tab }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("editor_tab_${tab.name.lowercase()}"),
+                            .clickable {
+                                if (activeSheetCategory == category) {
+                                    activeSheetCategory = null
+                                } else {
+                                    if (category != EditorCategory.MORE && activeTab.category != category) {
+                                        activeTab = EditorTab.entries.first { it.category == category }
+                                    }
+                                    activeSheetCategory = category
+                                }
+                            }
+                            .padding(vertical = 8.dp)
+                            .testTag("editor_category_${category.name.lowercase()}"),
                     ) {
                         Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
+                            imageVector = category.icon,
+                            contentDescription = category.label,
                             tint = tint,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(20.dp),
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = tab.label,
+                            text = category.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = tint,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    // Expandable Bottom Sheet for Selected Toolbar Category
+    val openCategory = activeSheetCategory
+    if (openCategory != null) {
+        ModalBottomSheet(
+            onDismissRequest = { activeSheetCategory = null },
+            sheetState = sheetState,
+            containerColor = StudioSurface,
+            contentColor = TextPrimary,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = StudioDivider) },
+            modifier = Modifier.testTag("editor_tool_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = openCategory.label,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(
+                        onClick = { activeSheetCategory = null },
+                        modifier = Modifier.testTag("editor_sheet_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close panel",
+                            tint = TextSecondary,
+                        )
+                    }
+                }
+
+                if (openCategory == EditorCategory.MORE) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        EditorMoreActionCard(
+                            icon = Icons.Rounded.LayersClear,
+                            title = "BG Remover",
+                            subtitle = "Chroma key cutout",
+                            accent = SecondaryAccent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("more_bg_remover_button"),
+                            onClick = {
+                                activeSheetCategory = null
+                                onOpenBgRemover(project)
+                            },
+                        )
+                        EditorMoreActionCard(
+                            icon = Icons.Rounded.IosShare,
+                            title = "Export MP4",
+                            subtitle = "${project.resolution} · ${project.fps}fps",
+                            accent = PrimaryAccent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("more_export_button"),
+                            onClick = {
+                                activeSheetCategory = null
+                                showExportDialog = true
+                            },
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        EditorMoreActionCard(
+                            icon = Icons.Rounded.Share,
+                            title = "Publish",
+                            subtitle = "Social captions & share",
+                            accent = AmberGold,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("more_publish_button"),
+                            onClick = {
+                                activeSheetCategory = null
+                                showPublishSheet = true
+                                onGenerateCaption(selectedPlatform)
+                            },
+                        )
+                        EditorMoreActionCard(
+                            icon = Icons.Rounded.Save,
+                            title = "Save Studio",
+                            subtitle = if (isSyncing) "Saving..." else "Sync draft changes",
+                            accent = SecondaryAccent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("more_save_button"),
+                            onClick = {
+                                onSaveCloud(ProjectStatus.SYNCED)
+                                activeSheetCategory = null
+                            },
+                        )
+                    }
+                } else {
+                    val subTools = EditorTab.entries.filter { it.category == openCategory }
+                    if (subTools.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            subTools.forEach { tab ->
+                                val selected = tab == activeTab
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { activeTab = tab },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = StudioSurfaceRaised,
+                                        labelColor = TextSecondary,
+                                        iconColor = TextSecondary,
+                                        selectedContainerColor = PrimaryAccent.copy(alpha = 0.22f),
+                                        selectedLabelColor = PrimaryAccent,
+                                        selectedLeadingIconColor = PrimaryAccent,
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = StudioDivider,
+                                        selectedBorderColor = PrimaryAccent,
+                                    ),
+                                    modifier = Modifier.testTag("editor_subtool_${tab.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        when (activeTab) {
+                            EditorTab.MEDIA -> MediaToolPanel(
+                                project = project,
+                                playheadMs = playheadMs,
+                                onAddClip = {
+                                    mediaAddClipPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                },
+                                onUpdate = applyEdit,
+                                onSplit = performSplit,
+                                onDuplicate = {
+                                    if (hasRealVideo) {
+                                        val list = activeClips.toMutableList()
+                                        val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                                        val copy = list[idx].copy(id = "clip_${System.currentTimeMillis()}_dup")
+                                        list.add(idx + 1, copy)
+                                        applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                                        onNotice("Duplicated clip #${idx + 1}.")
+                                    } else {
+                                        applyEdit { p -> p.copy(clipCount = (p.clipCount + 1L).coerceAtMost(20L)) }
+                                        onNotice("Duplicated clip segment.")
+                                    }
+                                },
+                                onDeleteClip = {
+                                    if (hasRealVideo) {
+                                        if (activeClips.size <= 1) {
+                                            onNotice("Cannot delete the only clip in the project.")
+                                        } else {
+                                            val list = activeClips.toMutableList()
+                                            val idx = selectedClipIndex.coerceIn(0, list.lastIndex)
+                                            list.removeAt(idx)
+                                            selectedClipIndex = (idx - 1).coerceAtLeast(0)
+                                            applyEdit { p -> p.copy(clips = list, clipCount = list.size.toLong()) }
+                                            onNotice("Deleted clip #${idx + 1}.")
+                                        }
+                                    } else {
+                                        applyEdit { p -> p.copy(clipCount = (p.clipCount - 1L).coerceAtLeast(1L)) }
+                                        onNotice("Removed clip segment.")
+                                    }
+                                },
+                                onFreezeFrame = {
+                                    isPlaying = false
+                                    freezeBadgeVisible = true
+                                    if (hasRealVideo) seekRequestMs = playheadMs
+                                    applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
+                                    onNotice("Frozen at ${MediaUtils.formatTimecode(playheadMs)}.")
+                                },
+                                onResetTrim = {
+                                    if (hasRealVideo) {
+                                        val reset = activeClips.map { c -> c.copy(inMs = 0L, outMs = c.sourceDurationMs) }
+                                        applyEdit {
+                                            it.copy(
+                                                trimStartMs = 0L,
+                                                trimEndMs = reset.sumOf { c -> c.sourceDurationMs },
+                                                clips = reset,
+                                            )
+                                        }
+                                        playheadMs = 0L
+                                        seekRequestMs = 0L
+                                        onNotice("Reset clip trim bounds to full length.")
+                                    } else {
+                                        applyEdit { it.copy(trimStartMs = 0L, trimEndMs = it.durationMs) }
+                                        playheadMs = 0L
+                                    }
+                                },
+                                onNotice = onNotice,
+                            )
+
+                            EditorTab.AUDIO -> AudioToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                                onNotice = onNotice,
+                            )
+
+                            EditorTab.TEXT -> TextToolPanel(
+                                project = project,
+                                selectedTextId = selectedTextId,
+                                onSelectText = { selectedTextId = it },
+                                onUpdate = applyEdit,
+                            )
+
+                            EditorTab.EFFECTS -> EffectsToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                                onNotice = onNotice,
+                            )
+
+                            EditorTab.FILTERS -> FiltersToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                            )
+
+                            EditorTab.TRANSITIONS -> TransitionLibraryPanel(
+                                activeTransitionId = selectedBoundaryTransitionId,
+                                activeDurationMs = selectedBoundaryDurationMs,
+                                clipCount = if (hasRealVideo) activeClips.size else project.clipCount.toInt(),
+                                selectedBoundaryIndex = safeBoundaryIdx,
+                                onSelectTransition = { id ->
+                                    val defaultDur = StudioCatalog.transitionById(id).defaultDurationMs
+                                        .let { if (it > 0L) it else selectedBoundaryDurationMs }
+                                    if (activeClips.size >= 2) {
+                                        val list = activeClips.toMutableList()
+                                        val bIdx = safeBoundaryIdx
+                                        list[bIdx] = list[bIdx].copy(
+                                            transitionAfterId = id,
+                                            transitionDurationMs = defaultDur.coerceIn(200L, 1500L),
+                                        )
+                                        applyEdit { it.copy(clips = list, transitionId = id) }
+                                    } else {
+                                        defaultTransitionDurationMs = defaultDur.coerceIn(200L, 1500L)
+                                        applyEdit { it.copy(transitionId = id) }
+                                    }
+                                    transitionPreviewToken++
+                                },
+                                onDurationChange = { durMs ->
+                                    val clamped = durMs.coerceIn(200L, 1500L)
+                                    if (activeClips.size >= 2) {
+                                        val list = activeClips.toMutableList()
+                                        val bIdx = safeBoundaryIdx
+                                        list[bIdx] = list[bIdx].copy(transitionDurationMs = clamped)
+                                        applyEdit { it.copy(clips = list) }
+                                    } else {
+                                        defaultTransitionDurationMs = clamped
+                                    }
+                                    transitionPreviewToken++
+                                },
+                                onApplyToAll = {
+                                    if (activeClips.size >= 2) {
+                                        val updated = activeClips.map { c ->
+                                            c.copy(
+                                                transitionAfterId = selectedBoundaryTransitionId,
+                                                transitionDurationMs = selectedBoundaryDurationMs,
+                                            )
+                                        }
+                                        applyEdit { it.copy(clips = updated, transitionId = selectedBoundaryTransitionId) }
+                                        onNotice("Applied ${StudioCatalog.transitionById(selectedBoundaryTransitionId).label} to all ${activeClips.size - 1} cuts.")
+                                        transitionPreviewToken++
+                                    }
+                                },
+                                onPreview = {
+                                    transitionPreviewToken++
+                                },
+                            )
+
+                            EditorTab.SPEED -> SpeedCurveToolPanel(
+                                project = project,
+                                playFrac = playFrac,
+                                onUpdate = applyEdit,
+                                onFreezeFrame = {
+                                    isPlaying = false
+                                    freezeBadgeVisible = true
+                                    if (hasRealVideo) seekRequestMs = playheadMs
+                                    applyEdit { p -> p.copy(freezeFrameCount = p.freezeFrameCount + 1L) }
+                                    onNotice("Frozen frame held at ${MediaUtils.formatTimecode(playheadMs)}.")
+                                },
+                            )
+
+                            EditorTab.ADJUST -> AdjustProToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                            )
+
+                            EditorTab.CROP -> CropToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                            )
+
+                            EditorTab.VOLUME -> VolumeToolPanel(
+                                project = project,
+                                onUpdate = applyEdit,
+                                onNotice = onNotice,
+                            )
+                        }
                     }
                 }
             }
@@ -1419,6 +1685,87 @@ fun EditorScreen(
                     hashtags = tags,
                     sourceUri = project.exportedVideoUri ?: project.sourceUri,
                 )
+            },
+        )
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isExporting) showExportDialog = false },
+            containerColor = StudioSurfaceRaised,
+            title = {
+                Text(
+                    text = "Export Studio Video",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                )
+            },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ExportToolPanel(
+                        project = project,
+                        isExporting = isExporting,
+                        exportProgress = exportProgress,
+                        onUpdate = applyEdit,
+                        onStartExport = {
+                            if (isExporting) return@ExportToolPanel
+                            if (!hasRealVideo) {
+                                onNotice("Import a real video from your phone gallery to render an MP4.")
+                                return@ExportToolPanel
+                            }
+                            exportJob = scope.launch {
+                                isExporting = true
+                                exportProgress = 0.02f
+                                val result = VideoExportEngine.exportProjectToMp4(
+                                    context = context,
+                                    project = project,
+                                    onProgress = { pct -> exportProgress = pct },
+                                )
+                                isExporting = false
+                                result.onSuccess { outcome ->
+                                    onUpdateDraft {
+                                        it.copy(
+                                            status = ProjectStatus.EXPORTED.name,
+                                            exportedVideoUri = outcome.shareUri.toString(),
+                                            exportedVideoPath = outcome.internalFile.absolutePath,
+                                        )
+                                    }
+                                    onSaveCloud(ProjectStatus.EXPORTED)
+                                    onNotice(
+                                        "Saved ${outcome.displayName} (${VideoExportEngine.formatFileSize(outcome.sizeBytes)}) to Movies/FrameCut."
+                                    )
+                                }.onFailure { err ->
+                                    exportProgress = 0f
+                                    if (err !is kotlinx.coroutines.CancellationException) {
+                                        onNotice(err.localizedMessage ?: "Export failed. Try 1080p or check free storage.")
+                                    }
+                                }
+                                exportJob = null
+                            }
+                        },
+                        onCancelExport = {
+                            exportJob?.cancel()
+                            exportJob = null
+                            isExporting = false
+                            exportProgress = 0f
+                            onNotice("Export cancelled.")
+                        },
+                        onOpenPublish = { platform ->
+                            selectedPlatform = platform
+                            showExportDialog = false
+                            showPublishSheet = true
+                            onGenerateCaption(platform)
+                        },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                if (!isExporting) {
+                    TextButton(onClick = { showExportDialog = false }) {
+                        Text("Close", color = TextSecondary)
+                    }
+                }
             },
         )
     }
@@ -1454,24 +1801,63 @@ private fun InteractiveTimeline(
     val endFrac = if (hasReal) 1f else (trimEndMs / safeDur).coerceIn(startFrac + 0.05f, 1f)
     val playFrac = (playheadMs / safeDur).coerceIn(0f, 1f)
     val imageStrip = remember(filmstrip) { filmstrip.map { it.asImageBitmap() } }
+    var zoomScale by remember { mutableFloatStateOf(1.0f) }
+    val timelineScrollState = rememberScrollState()
+
+    LaunchedEffect(playheadMs, zoomScale) {
+        if (zoomScale > 1f && timelineScrollState.maxValue > 0) {
+            val frac = (playheadMs / safeDur).coerceIn(0f, 1f)
+            val targetScroll = (frac * timelineScrollState.maxValue).toInt()
+            timelineScrollState.scrollTo(targetScroll)
+        }
+    }
 
     Surface(
         color = StudioSurface,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, StudioSurfaceBorder, MaterialTheme.shapes.medium),
+            .border(1.dp, StudioDivider, MaterialTheme.shapes.medium),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = "TIMELINE · $clipCount ${if (clipCount == 1) "CLIP" else "CLIPS"}${if (hasReal) " · REAL VIDEO" else " · DEMO"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hasReal) LuminousTeal else TextSecondary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "TIMELINE · $clipCount ${if (clipCount == 1) "CLIP" else "CLIPS"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasReal) SecondaryAccent else TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    // Timeline zoom buttons: 1x, 2x, 4x
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        listOf(1.0f to "1x", 2.0f to "2x", 4.0f to "4x").forEach { (scale, label) ->
+                            val selected = zoomScale == scale
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) PrimaryAccent else StudioSurfaceRaised)
+                                    .clickable { zoomScale = scale }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("timeline_zoom_$label"),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color.White else TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(
                     text = if (hasReal) MediaUtils.formatTimecode(durationMs)
                     else "${MediaUtils.formatTimecode(trimStartMs)} – ${MediaUtils.formatTimecode(trimEndMs)}",
@@ -1479,37 +1865,45 @@ private fun InteractiveTimeline(
                     color = AmberGold,
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .pointerInput(clips, durationMs) {
-                        detectTapGestures { offset ->
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            if (clips.size >= 2) {
-                                val cuts = TransitionEngine.boundaryPositionsMs(clips)
-                                val hitIdx = cuts.indices.firstOrNull { i ->
-                                    val cx = (cuts[i] / safeDur) * w
-                                    kotlin.math.abs(offset.x - cx) <= 26f
-                                }
-                                if (hitIdx != null) {
-                                    onSelectBoundary(hitIdx)
-                                    return@detectTapGestures
+            Spacer(modifier = Modifier.height(8.dp))
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val trackWidth = maxWidth * zoomScale
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .horizontalScroll(timelineScrollState),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(trackWidth)
+                            .height(104.dp)
+                            .pointerInput(clips, durationMs, zoomScale) {
+                                detectTapGestures { offset ->
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    if (clips.size >= 2) {
+                                        val cuts = TransitionEngine.boundaryPositionsMs(clips)
+                                        val hitIdx = cuts.indices.firstOrNull { i ->
+                                            val cx = (cuts[i] / safeDur) * w
+                                            kotlin.math.abs(offset.x - cx) <= 26f
+                                        }
+                                        if (hitIdx != null) {
+                                            onSelectBoundary(hitIdx)
+                                            return@detectTapGestures
+                                        }
+                                    }
+                                    val frac = (offset.x / w).coerceIn(0f, 1f)
+                                    onScrub((frac * safeDur).toLong())
                                 }
                             }
-                            val frac = (offset.x / w).coerceIn(0f, 1f)
-                            onScrub((frac * safeDur).toLong())
-                        }
-                    }
-                    .pointerInput(durationMs) {
-                        detectHorizontalDragGestures { change, _ ->
-                            val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            val targetMs = (frac * safeDur).toLong()
-                            onScrub(targetMs)
-                        }
-                    },
-            ) {
+                            .pointerInput(durationMs, zoomScale) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    val targetMs = (frac * safeDur).toLong()
+                                    onScrub(targetMs)
+                                }
+                            },
+                    ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val videoY = 6f
@@ -1706,7 +2100,9 @@ private fun InteractiveTimeline(
                     drawCircle(color = Color.White, radius = 6.5f, center = Offset(px, 6.5f))
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1781,7 +2177,7 @@ private fun InteractiveTimeline(
 }
 
 @Composable
-private fun EmptyEditorState(onCreateDefaultProject: () -> Unit) {
+fun EmptyEditorState(onCreateDefaultProject: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1830,6 +2226,59 @@ private fun EmptyEditorState(onCreateDefaultProject: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EditorMoreActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = StudioSurfaceRaised,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .border(1.dp, StudioDivider, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(14.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

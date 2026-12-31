@@ -82,7 +82,6 @@ fun AnalyticsScreen(
     insightsState: AiTaskState<String>,
     onGenerateInsights: (List<AnalyticsRecord>) -> Unit,
     onUpdateMetrics: (id: String, views: Long, likes: Long, comments: Long, shares: Long, watchPct: Double) -> Unit,
-    onLoadStarterPack: () -> Unit,
 ) {
     var selectedFilter by remember { mutableStateOf("ALL") }
     var editingRecord by remember { mutableStateOf<AnalyticsRecord?>(null) }
@@ -394,15 +393,7 @@ fun AnalyticsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary,
                                     )
-                                    if (allRecords.isEmpty()) {
-                                        Spacer(modifier = Modifier.height(12.dp))
-                                        Button(
-                                            onClick = onLoadStarterPack,
-                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCoral),
-                                        ) {
-                                            Text("Load Starter Analytics")
-                                        }
-                                    }
+
                                 }
                             }
                         }

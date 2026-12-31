@@ -279,7 +279,6 @@ private fun FrameCutShell(
                                 bgRemoverTargetProject = null
                                 showBgRemover = true
                             },
-                            onLoadStarterPack = { viewModel.loadStarterPack() },
                             onCreateProject = { title, uri, key, duration, aspect, thumbPath ->
                                 viewModel.createProjectFromImport(
                                     title = title,
@@ -321,7 +320,7 @@ private fun FrameCutShell(
                                 viewModel.createProjectFromImport(
                                     title = "New 4K Edit",
                                     sourceUri = null,
-                                    thumbnailKey = "neon_city",
+                                    thumbnailKey = "",
                                     durationMs = 20000L,
                                     aspectRatio = "9:16",
                                 )
@@ -334,7 +333,7 @@ private fun FrameCutShell(
                                 viewModel.createProjectFromImport(
                                     title = title,
                                     sourceUri = sourceUri,
-                                    thumbnailKey = "creator_desk",
+                                    thumbnailKey = "",
                                     durationMs = duration,
                                     aspectRatio = aspect,
                                     reactionProject = true,
@@ -370,7 +369,6 @@ private fun FrameCutShell(
                             onUpdateMetrics = { id, v, l, c, s, w ->
                                 viewModel.updateAnalytics(id, v, l, c, s, w)
                             },
-                            onLoadStarterPack = { viewModel.loadStarterPack() },
                         )
                     }
                 }

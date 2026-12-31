@@ -152,13 +152,16 @@ object StudioCatalog {
     val reactionStickers = listOf("FIRE", "OMG", "10/10", "NO WAY", "W CLIP", "WILD", "DEAD", "HYPE")
 
     @DrawableRes
-    fun drawableForKey(key: String): Int = when (key) {
+    fun drawableForKeyOrNull(key: String): Int? = when (key) {
         "neon_city" -> R.drawable.img_sample_neon_city
         "alpine_drone" -> R.drawable.img_sample_alpine_drone
         "creator_desk" -> R.drawable.img_sample_creator_desk
         "live_stage" -> R.drawable.img_sample_live_stage
-        else -> R.drawable.img_sample_neon_city
+        else -> null
     }
+
+    @DrawableRes
+    fun drawableForKey(key: String): Int = drawableForKeyOrNull(key) ?: R.drawable.img_sample_neon_city
 
     fun filterById(id: String): FilterPreset =
         filters.firstOrNull { it.id == id } ?: filters.first()
@@ -175,7 +178,7 @@ data class VideoProject(
     val userId: String = "",
     val title: String = "Untitled Edit",
     val sourceUri: String? = null,
-    val thumbnailKey: String = "neon_city",
+    val thumbnailKey: String = "",
     val durationMs: Long = 15000L,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 15000L,

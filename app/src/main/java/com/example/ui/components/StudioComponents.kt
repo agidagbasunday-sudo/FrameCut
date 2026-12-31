@@ -38,6 +38,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material.icons.Icons
@@ -99,13 +101,15 @@ fun FrameCutPosterImage(
         project.thumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
     val hasUserSource = project.isUserImported || !project.sourceUri.isNullOrBlank()
-    val drawableRes = StudioCatalog.drawableForKey(project.thumbnailKey)
-    val previewPainter = if (LocalInspectionMode.current) painterResource(drawableRes) else null
+    val drawableRes = StudioCatalog.drawableForKeyOrNull(project.thumbnailKey)
+    val previewPainter = if (LocalInspectionMode.current && drawableRes != null) {
+        painterResource(drawableRes)
+    } else null
 
     val model: Any? = when {
         localThumbFile != null -> localThumbFile
         !project.sourceUri.isNullOrBlank() -> project.sourceUri
-        !hasUserSource -> drawableRes
+        !hasUserSource && drawableRes != null -> drawableRes
         else -> null
     }
 
@@ -117,7 +121,7 @@ fun FrameCutPosterImage(
             Icon(
                 imageVector = Icons.Rounded.VideoFile,
                 contentDescription = contentDescription,
-                tint = LuminousTeal.copy(alpha = 0.7f),
+                tint = LuminousTeal.copy(alpha = 0.55f),
                 modifier = Modifier.size(28.dp),
             )
         }
@@ -127,7 +131,7 @@ fun FrameCutPosterImage(
             imageLoader = videoImageLoader,
             contentDescription = contentDescription,
             placeholder = previewPainter,
-            error = if (hasUserSource) null else painterResource(drawableRes),
+            error = if (!hasUserSource && drawableRes != null) painterResource(drawableRes) else null,
             colorFilter = colorFilter,
             contentScale = contentScale,
             modifier = modifier.background(StudioVoid),
@@ -316,7 +320,7 @@ fun ReactCameraRecorderSurface(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -335,9 +339,13 @@ fun ReactCameraRecorderSurface(
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 val recorder = androidx.camera.video.Recorder.Builder()
+                    .setExecutor(Dispatchers.IO.asExecutor())
                     .setQualitySelector(
-                        androidx.camera.video.QualitySelector.from(
-                            androidx.camera.video.Quality.SD,
+                        androidx.camera.video.QualitySelector.fromOrderedList(
+                            listOf(
+                                androidx.camera.video.Quality.HD,
+                                androidx.camera.video.Quality.SD,
+                            ),
                             androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(
                                 androidx.camera.video.Quality.SD
                             ),
@@ -415,7 +423,7 @@ fun LiveCameraEncoderSurface(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
